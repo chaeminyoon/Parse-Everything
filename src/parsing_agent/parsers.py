@@ -20,6 +20,7 @@ try:
 except ImportError:  # pragma: no cover - optional dependency guard
     opendataloader_pdf = None
 
+from parsing_agent.borderless_tables import detect_borderless_tables, has_ruled_table_drawings
 from parsing_agent.config import WorkflowConfig
 from parsing_agent.filetype import TEXT_SUFFIXES, is_pdf_source as _is_pdf_source, is_text_like_source
 from parsing_agent.docling_parser import DoclingPdfParserAdapter
@@ -792,13 +793,16 @@ class LayoutFirstPdfParserAdapter(ParserAdapter):
                         table_finder = page.find_tables()
                     except Exception:
                         table_finder = None
+                    layout_active = getattr(page, "layout_information", None) is not None
                     for table in getattr(table_finder, "tables", []) if table_finder is not None else []:
                         if not getattr(table, "bbox", None):
+                            continue
+                        rect = fitz.Rect(table.bbox)
+                        if layout_active and not has_ruled_table_drawings(page, rect):
                             continue
                         rows = table.extract()
                         if not rows:
                             continue
-                        rect = fitz.Rect(table.bbox)
                         col_count = getattr(table, "col_count", None) or max(len(row) for row in rows)
                         row_count = len(rows)
                         previous_page = previous_table.get("page_index") if previous_table is not None else None
@@ -849,6 +853,36 @@ class LayoutFirstPdfParserAdapter(ParserAdapter):
                             "page_index": page_index,
                             "ended_near_bottom": rect.y1 >= page.rect.y1 - page.rect.height * 0.15,
                         }
+
+                for borderless_table in detect_borderless_tables(page, exclude_rects=structured_table_rects):
+                    bt_rect = fitz.Rect(borderless_table.bbox)
+                    bt_rows = borderless_table.rows
+                    bt_col_count = max((len(row) for row in bt_rows), default=0)
+                    if config.layout_first_table_format.lower() == "markdown":
+                        table_content = _rows_to_markdown(bt_rows)
+                    else:
+                        table_content = _rows_to_html(
+                            bt_rows,
+                            row_count=len(bt_rows),
+                            col_count=bt_col_count,
+                        )
+                    if not table_content:
+                        continue
+                    page_table_index += 1
+                    table_count += 1
+                    structured_table_rects.append(bt_rect)
+                    structured_table_rows_for_dedupe.append(bt_rows)
+                    elements.append((bt_rect.y0, bt_rect.x0, "table", table_content))
+                    bt_region: dict[str, object] = {
+                        "table_id": f"p{page_index}-t{page_table_index}",
+                        "page": page_index,
+                        "bbox": [float(bt_rect.x0), float(bt_rect.y0), float(bt_rect.x1), float(bt_rect.y1)],
+                        "row_count": len(bt_rows),
+                        "col_count": bt_col_count,
+                        "extraction_mode": "borderless",
+                    }
+                    table_regions.append(bt_region)
+                    page_table_regions.append(bt_region)
 
                 for block in page.get_text("blocks"):
                     rect = fitz.Rect(block[:4])

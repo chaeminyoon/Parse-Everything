@@ -144,15 +144,15 @@ graph TB
 
 | 엔진 | Mean CER ↓ | Mean WER ↓ | Mean TEDS (표 4종) ↑ | Mean Heading F1 ↑ | Median Time (s) |
 |---|---:|---:|---:|---:|---:|
-| **Parse-Everything (keyless)** | **0.0016** | **0.0061** | 0.7500 | **0.7694** | 0.68 |
-| [opendataloader-pdf](https://github.com/opendataloader-project/opendataloader-pdf) | 0.0137 | 0.0184 | 0.5881 | **0.7694** | 0.35 |
-| [pymupdf4llm](https://github.com/pymupdf/pymupdf4llm) | 0.0122 | 0.0123 | **0.8031** | 0.4958 | 0.18 |
-| [markitdown](https://github.com/microsoft/markitdown) | 0.0129 | 0.0144 | 0.6986 | 0.0000 | 0.12 |
+| **Parse-Everything (keyless)** | **0.0016** | **0.0061** | **1.0000** | **0.7694** | 0.71 |
+| [opendataloader-pdf](https://github.com/opendataloader-project/opendataloader-pdf) | 0.0137 | 0.0184 | 0.5881 | **0.7694** | 0.28 |
+| [pymupdf4llm](https://github.com/pymupdf/pymupdf4llm) | 0.0122 | 0.0123 | 0.8031 | 0.4958 | 0.15 |
+| [markitdown](https://github.com/microsoft/markitdown) | 0.0129 | 0.0144 | 0.6986 | 0.0000 | 0.09 |
 
 핵심 관찰([benchmarks/results/independent_gt_results.md](benchmarks/results/independent_gt_results.md)):
 - **최저 텍스트 오류 및 공동 최고 헤딩 복원**: `Parse-Everything (keyless)`가 최저 CER(`0.0016`)·WER(`0.0061`)과 공동 최고 Heading F1(`0.7694`)을 기록했습니다(`markitdown`은 `#` 헤딩 미생성으로 `0.0000`).
 - **다중페이지 분할 표 복구**: `05_multipage_split_table.pdf`에서 `merge_split_tables`가 반복 헤더를 정리해 `TEDS 1.0000`, `CER/WER 0.0000`을 달성한 반면 `opendataloader-pdf`(`0.3525`), `pymupdf4llm`(`0.3525`), `markitdown`(`0.2342`)은 분할된 상태에 머물렀습니다.
-- **무괘선 표 트레이드오프**: 선택적 `docling` (`--extra bench-docling`) 미설치 시 `Parse-Everything (keyless)`는 `04_borderless_table.pdf`에서 `0.0000` TEDS를 기록해 평균 TEDS는 `pymupdf4llm`(`0.8031`)이 앞섭니다.
+- **키리스 무괘선 표 복구**: `04_borderless_table.pdf`에서 1D 수평 공백 투영 기반 복구(`borderless_tables.py`)가 `docling` 없이도 `1.0000` TEDS(`0.0000` CER/WER)를 달성해 `pymupdf4llm`(`0.8600`), `markitdown`(`0.8214`), `opendataloader-pdf`(`0.0000`)를 앞서며 평균 TEDS `1.0000`을 기록했습니다.
 
 재현: `uv sync --extra bench && uv run python benchmarks/run_independent_eval.py`
 
@@ -226,7 +226,7 @@ uv run pytest
 ## 한계와 주의사항
 
 - **자체 채점기 편향 및 기준 텍스트 한계**: `run_head_to_head.py`는 Parse-Everything 내부 메트릭 기준 비교이며, 중립 검증은 [benchmarks/independent_metrics.py](benchmarks/independent_metrics.py)와 [golden/PILOT_FINDINGS.md](golden/PILOT_FINDINGS.md)에서 수행합니다. `structure_retention`은 순서 역전·계층 건너뜀(`H1 -> H4`)·평탄화·중복을 감점하도록 보강됐으나, `text_coverage`는 여전히 `pypdf` 추출 텍스트를 기준으로 삼습니다(저신뢰 래스터 경고로 보완).
-- **`docling` 없는 키리스 모드의 무괘선 표**: `--extra bench-docling` 미설치 시 순수 공백 정렬 무괘선 표(`04_borderless_table.pdf`)는 복원되지 않습니다(`TEDS 0.0000`).
+- **무괘선 표 복원 범위**: 키리스 기하 복구(`borderless_tables.py`)는 공백 정렬된 3열 이상 무괘선 표(`04_borderless_table.pdf` `TEDS 1.0000`)를 복원하며, 2열·여러 줄 래핑 무괘선 표나 래스터 표는 `--extra bench-docling` 또는 비전 수리 루프가 필요합니다.
 - **루프 후 정규화**: 수리가 남긴 표 잔재 제거, 병합 셀 빈 열 복제, 분할 표 병합은 현 결정적 채점기가 일부 정규화를 감점할 수 있어 채점 루프 밖에서 무손실 후처리로 실행합니다.
 - **북마크 없는 대형 PDF**: 100쪽 이상이면서 PDF 북마크(TOC)가 없는 문서(`kiost_2030`, 260p)에서는 구조 보존(`0.348`)이 병목으로 남습니다.
 
@@ -236,7 +236,7 @@ uv run pytest
 src/parsing_agent/
 ├── cli.py / config.py             # CLI 진입점 및 PARSING_AGENT_* 설정
 ├── workflow.py / workflow_state.py # LangGraph 상태 머신, 롤백, 타입 계약
-├── parsers.py / docling_parser.py / fusion.py # 파서 어댑터 및 검증 기반 융합
+├── parsers.py / borderless_tables.py / docling_parser.py / fusion.py # 파서 어댑터 및 융합
 ├── format_parsers.py / ocr.py     # OOXML/SpreadsheetML/웹/데이터 어댑터 및 Surya OCR
 ├── evaluation.py / judge.py / table_metrics.py / toc.py # 결정적·VLM judge 및 TOC 복원
 ├── repair.py / llm_repair.py / visual_repair.py / visual_tasks.py / visual_tables.py

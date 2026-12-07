@@ -7,9 +7,9 @@
       "docs_completed": 6,
       "mean_cer": 0.0016,
       "mean_wer": 0.0061,
-      "mean_teds": 0.75,
+      "mean_teds": 1.0,
       "mean_heading_f1": 0.7694,
-      "median_seconds": 0.68
+      "median_seconds": 0.71
     },
     "opendataloader-pdf": {
       "status": "ok",
@@ -18,7 +18,7 @@
       "mean_wer": 0.0184,
       "mean_teds": 0.5881,
       "mean_heading_f1": 0.7694,
-      "median_seconds": 0.35
+      "median_seconds": 0.28
     },
     "pymupdf4llm": {
       "status": "ok",
@@ -27,7 +27,7 @@
       "mean_wer": 0.0123,
       "mean_teds": 0.8031,
       "mean_heading_f1": 0.4958,
-      "median_seconds": 0.18
+      "median_seconds": 0.15
     },
     "markitdown": {
       "status": "ok",
@@ -36,7 +36,7 @@
       "mean_wer": 0.0144,
       "mean_teds": 0.6986,
       "mean_heading_f1": 0.0,
-      "median_seconds": 0.12
+      "median_seconds": 0.09
     }
   },
   "documents": [
@@ -53,7 +53,7 @@
           "heading_precision": 1.0,
           "heading_recall": 0.25,
           "heading_f1": 0.4,
-          "seconds": 0.685,
+          "seconds": 0.846,
           "chars": 1339
         },
         "opendataloader-pdf": {
@@ -63,7 +63,7 @@
           "heading_precision": 1.0,
           "heading_recall": 0.25,
           "heading_f1": 0.4,
-          "seconds": 0.313,
+          "seconds": 0.268,
           "chars": 1339
         },
         "pymupdf4llm": {
@@ -73,7 +73,7 @@
           "heading_precision": 0.375,
           "heading_recall": 0.375,
           "heading_f1": 0.375,
-          "seconds": 0.408,
+          "seconds": 0.291,
           "chars": 1356
         },
         "markitdown": {
@@ -83,7 +83,7 @@
           "heading_precision": 0.0,
           "heading_recall": 0.0,
           "heading_f1": 0.0,
-          "seconds": 0.251,
+          "seconds": 0.181,
           "chars": 1308
         }
       }
@@ -101,7 +101,7 @@
           "heading_precision": 1.0,
           "heading_recall": 0.6,
           "heading_f1": 0.75,
-          "seconds": 0.619,
+          "seconds": 0.569,
           "chars": 700
         },
         "opendataloader-pdf": {
@@ -111,7 +111,7 @@
           "heading_precision": 1.0,
           "heading_recall": 0.6,
           "heading_f1": 0.75,
-          "seconds": 0.277,
+          "seconds": 0.272,
           "chars": 700
         },
         "pymupdf4llm": {
@@ -121,7 +121,7 @@
           "heading_precision": 0.6,
           "heading_recall": 0.6,
           "heading_f1": 0.6,
-          "seconds": 0.099,
+          "seconds": 0.098,
           "chars": 713
         },
         "markitdown": {
@@ -131,7 +131,7 @@
           "heading_precision": 0.0,
           "heading_recall": 0.0,
           "heading_f1": 0.0,
-          "seconds": 0.105,
+          "seconds": 0.108,
           "chars": 686
         }
       }
@@ -149,7 +149,7 @@
           "heading_precision": 1.0,
           "heading_recall": 1.0,
           "heading_f1": 1.0,
-          "seconds": 0.652,
+          "seconds": 0.707,
           "chars": 669
         },
         "opendataloader-pdf": {
@@ -159,7 +159,7 @@
           "heading_precision": 1.0,
           "heading_recall": 1.0,
           "heading_f1": 1.0,
-          "seconds": 0.378,
+          "seconds": 0.294,
           "chars": 669
         },
         "pymupdf4llm": {
@@ -169,7 +169,7 @@
           "heading_precision": 0.5,
           "heading_recall": 0.5,
           "heading_f1": 0.5,
-          "seconds": 0.177,
+          "seconds": 0.136,
           "chars": 675
         },
         "markitdown": {
@@ -179,7 +179,7 @@
           "heading_precision": 0.0,
           "heading_recall": 0.0,
           "heading_f1": 0.0,
-          "seconds": 0.12,
+          "seconds": 0.067,
           "chars": 1075
         }
       }
@@ -193,12 +193,12 @@
         "Parse-Everything (keyless)": {
           "cer": 0.0,
           "wer": 0.0,
-          "teds": 0.0,
+          "teds": 1.0,
           "heading_precision": 0.5,
           "heading_recall": 1.0,
           "heading_f1": 0.6667,
-          "seconds": 0.679,
-          "chars": 577
+          "seconds": 0.6,
+          "chars": 680
         },
         "opendataloader-pdf": {
           "cer": 0.0,
@@ -207,7 +207,7 @@
           "heading_precision": 0.5,
           "heading_recall": 1.0,
           "heading_f1": 0.6667,
-          "seconds": 0.334,
+          "seconds": 0.257,
           "chars": 577
         },
         "pymupdf4llm": {
@@ -217,7 +217,7 @@
           "heading_precision": 0.5,
           "heading_recall": 0.5,
           "heading_f1": 0.5,
-          "seconds": 0.153,
+          "seconds": 0.117,
           "chars": 609
         },
         "markitdown": {
@@ -227,7 +227,7 @@
           "heading_precision": 0.0,
           "heading_recall": 0.0,
           "heading_f1": 0.0,
-          "seconds": 0.111,
+          "seconds": 0.06,
           "chars": 871
         }
       }
@@ -245,7 +245,7 @@
           "heading_precision": 0.6667,
           "heading_recall": 1.0,
           "heading_f1": 0.8,
-          "seconds": 1.05,
+          "seconds": 0.939,
           "chars": 749
         },
         "opendataloader-pdf": {
@@ -255,7 +255,7 @@
           "heading_precision": 0.6667,
           "heading_recall": 1.0,
           "heading_f1": 0.8,
-          "seconds": 0.397,
+          "seconds": 0.308,
           "chars": 826
         },
         "pymupdf4llm": {
@@ -265,7 +265,7 @@
           "heading_precision": 0.5,
           "heading_recall": 0.5,
           "heading_f1": 0.5,
-          "seconds": 0.246,
+          "seconds": 0.21,
           "chars": 829
         },
         "markitdown": {
@@ -275,7 +275,7 @@
           "heading_precision": 0.0,
           "heading_recall": 0.0,
           "heading_f1": 0.0,
-          "seconds": 0.139,
+          "seconds": 0.078,
           "chars": 1411
         }
       }
@@ -293,7 +293,7 @@
           "heading_precision": 1.0,
           "heading_recall": 1.0,
           "heading_f1": 1.0,
-          "seconds": 0.767,
+          "seconds": 0.716,
           "chars": 940
         },
         "opendataloader-pdf": {
@@ -303,7 +303,7 @@
           "heading_precision": 1.0,
           "heading_recall": 1.0,
           "heading_f1": 1.0,
-          "seconds": 0.37,
+          "seconds": 0.317,
           "chars": 940
         },
         "pymupdf4llm": {
@@ -313,7 +313,7 @@
           "heading_precision": 0.5,
           "heading_recall": 0.5,
           "heading_f1": 0.5,
-          "seconds": 0.191,
+          "seconds": 0.17,
           "chars": 949
         },
         "markitdown": {
@@ -323,7 +323,7 @@
           "heading_precision": 0.0,
           "heading_recall": 0.0,
           "heading_f1": 0.0,
-          "seconds": 0.101,
+          "seconds": 0.098,
           "chars": 1329
         }
       }

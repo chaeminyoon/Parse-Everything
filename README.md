@@ -144,15 +144,15 @@ To evaluate without self-metric bias, [benchmarks/independent_metrics.py](benchm
 
 | Engine | Mean CER ↓ | Mean WER ↓ | Mean TEDS (4 table docs) ↑ | Mean Heading F1 ↑ | Median Time (s) |
 |---|---:|---:|---:|---:|---:|
-| **Parse-Everything (keyless)** | **0.0016** | **0.0061** | 0.7500 | **0.7694** | 0.68 |
-| [opendataloader-pdf](https://github.com/opendataloader-project/opendataloader-pdf) | 0.0137 | 0.0184 | 0.5881 | **0.7694** | 0.35 |
-| [pymupdf4llm](https://github.com/pymupdf/pymupdf4llm) | 0.0122 | 0.0123 | **0.8031** | 0.4958 | 0.18 |
-| [markitdown](https://github.com/microsoft/markitdown) | 0.0129 | 0.0144 | 0.6986 | 0.0000 | 0.12 |
+| **Parse-Everything (keyless)** | **0.0016** | **0.0061** | **1.0000** | **0.7694** | 0.71 |
+| [opendataloader-pdf](https://github.com/opendataloader-project/opendataloader-pdf) | 0.0137 | 0.0184 | 0.5881 | **0.7694** | 0.28 |
+| [pymupdf4llm](https://github.com/pymupdf/pymupdf4llm) | 0.0122 | 0.0123 | 0.8031 | 0.4958 | 0.15 |
+| [markitdown](https://github.com/microsoft/markitdown) | 0.0129 | 0.0144 | 0.6986 | 0.0000 | 0.09 |
 
 Key takeaways from [benchmarks/results/independent_gt_results.md](benchmarks/results/independent_gt_results.md):
 - **Lowest text error & tied-best heading tree**: `Parse-Everything (keyless)` achieves the lowest Mean CER (`0.0016`) and WER (`0.0061`) and ties `opendataloader-pdf` on Heading Tree F1 (`0.7694`), while `markitdown` emits plain text (`0.0000` Heading F1).
 - **Multi-page split table recovery**: On `05_multipage_split_table.pdf`, `merge_split_tables` scores `1.0000` TEDS and `0.0000` CER/WER, whereas `opendataloader-pdf` (`0.3525`), `pymupdf4llm` (`0.3525`), and `markitdown` (`0.2342`) leave the table split with duplicate headers.
-- **Borderless table trade-off**: Without optional `docling` (`--extra bench-docling`), `Parse-Everything (keyless)` scores `0.0000` TEDS on `04_borderless_table.pdf`, which keeps `pymupdf4llm` ahead on Mean TEDS (`0.8031` vs `0.7500`).
+- **Keyless borderless table recovery**: On `04_borderless_table.pdf`, geometric 1D whitespace-projection recovery (`borderless_tables.py`) scores `1.0000` TEDS (`0.0000` CER/WER) without `docling`, outperforming `pymupdf4llm` (`0.8600`), `markitdown` (`0.8214`), and `opendataloader-pdf` (`0.0000`) and lifting Mean TEDS to `1.0000`.
 
 Reproduce with `uv sync --extra bench && uv run python benchmarks/run_independent_eval.py`.
 
@@ -226,7 +226,7 @@ Each run writes `<doc>.md` and `<doc>.json` (score trajectory, diagnosed issues,
 ## Limitations
 
 - **Self-metric bias & baseline coverage**: `run_head_to_head.py` scores engines under Parse-Everything's internal rubric. Independent validation lives in [benchmarks/independent_metrics.py](benchmarks/independent_metrics.py) and [golden/PILOT_FINDINGS.md](golden/PILOT_FINDINGS.md). While `structure_retention` now penalizes heading order inversions, hierarchy skips (`H1 -> H4`), flattening, and duplication, `text_coverage` still compares against `pypdf` extracted text (mitigated by the low-confidence raster warning).
-- **Borderless tables without `docling`**: In keyless mode without `--extra bench-docling`, pure whitespace borderless tables are not recovered (`0.0000` TEDS on `04_borderless_table.pdf`).
+- **Borderless tables scope**: Keyless geometric recovery (`borderless_tables.py`) handles whitespace-aligned `>= 3`-column tables (`1.0000` TEDS on `04_borderless_table.pdf`), whereas 2-column or multi-line wrapped borderless tables and raster tables still benefit from `--extra bench-docling` or the vision repair loop.
 - **Post-loop cleanup**: A lossless pass after the scoring loop removes table remnants, fills merged-cell category blanks, and merges split tables outside the loop so the internal scorer does not penalize those normalizations.
 - **Large unbookmarked PDFs**: Documents over 100 pages without embedded PDF bookmarks (such as `kiost_2030` at `260p`) remain structure bottlenecks (`0.348`).
 
@@ -236,7 +236,7 @@ Each run writes `<doc>.md` and `<doc>.json` (score trajectory, diagnosed issues,
 src/parsing_agent/
 ├── cli.py / config.py             # CLI entry point & PARSING_AGENT_* settings
 ├── workflow.py / workflow_state.py # LangGraph state machine, rollback, typed contracts
-├── parsers.py / docling_parser.py / fusion.py # Parser adapters & verified table fusion
+├── parsers.py / borderless_tables.py / docling_parser.py / fusion.py # Parser adapters & fusion
 ├── format_parsers.py / ocr.py     # OOXML/SpreadsheetML/web/data adapters & Surya OCR
 ├── evaluation.py / judge.py / table_metrics.py / toc.py # Deterministic + VLM judge & TOC
 ├── repair.py / llm_repair.py / visual_repair.py / visual_tasks.py / visual_tables.py

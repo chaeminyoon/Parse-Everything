@@ -13,6 +13,7 @@ from uuid import uuid4
 from langsmith import Client, tracing_context
 from langgraph.graph import END, START, StateGraph
 
+from parsing_agent.borderless_tables import recover_borderless_tables_in_markdown
 from parsing_agent.config import WorkflowConfig
 from parsing_agent.evaluation import DeterministicEvaluator
 from parsing_agent.filetype import is_image_source, is_pdf_source
@@ -658,6 +659,13 @@ class WorkflowRunner:
             # 이 정규화들을 감점하기 때문에(라벨 기반 표 메트릭의 오판)
             # 루프 안이 아니라 여기서 적용한다 — apply_table_normalizations 참고.
             normalized_content, post_loop_normalizations = apply_table_normalizations(candidate.content)
+            if is_pdf_source(state["source"]) and state["source"].path.exists():
+                normalized_content, recovered_count = recover_borderless_tables_in_markdown(
+                    state["source"].path,
+                    normalized_content,
+                )
+                if recovered_count > 0:
+                    post_loop_normalizations.append("recover_borderless_tables")
             if post_loop_normalizations:
                 candidate = replace(candidate, content=normalized_content)
                 metrics.notes.append(
