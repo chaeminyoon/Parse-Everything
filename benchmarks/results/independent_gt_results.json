@@ -1,0 +1,332 @@
+{
+  "suite": "Parse-Everything External Ground-Truth PDF Suite (v1)",
+  "java_available": true,
+  "summary": {
+    "Parse-Everything (keyless)": {
+      "status": "ok",
+      "docs_completed": 6,
+      "mean_cer": 0.0016,
+      "mean_wer": 0.0061,
+      "mean_teds": 0.75,
+      "mean_heading_f1": 0.7694,
+      "median_seconds": 0.68
+    },
+    "opendataloader-pdf": {
+      "status": "ok",
+      "docs_completed": 6,
+      "mean_cer": 0.0137,
+      "mean_wer": 0.0184,
+      "mean_teds": 0.5881,
+      "mean_heading_f1": 0.7694,
+      "median_seconds": 0.35
+    },
+    "pymupdf4llm": {
+      "status": "ok",
+      "docs_completed": 6,
+      "mean_cer": 0.0122,
+      "mean_wer": 0.0123,
+      "mean_teds": 0.8031,
+      "mean_heading_f1": 0.4958,
+      "median_seconds": 0.18
+    },
+    "markitdown": {
+      "status": "ok",
+      "docs_completed": 6,
+      "mean_cer": 0.0129,
+      "mean_wer": 0.0144,
+      "mean_teds": 0.6986,
+      "mean_heading_f1": 0.0,
+      "median_seconds": 0.12
+    }
+  },
+  "documents": [
+    {
+      "filename": "01_nested_technical_spec.pdf",
+      "category": "nested_headings",
+      "has_tables": false,
+      "heading_count": 8,
+      "engines": {
+        "Parse-Everything (keyless)": {
+          "cer": 0.0094,
+          "wer": 0.0364,
+          "teds": null,
+          "heading_precision": 1.0,
+          "heading_recall": 0.25,
+          "heading_f1": 0.4,
+          "seconds": 0.685,
+          "chars": 1339
+        },
+        "opendataloader-pdf": {
+          "cer": 0.0094,
+          "wer": 0.0364,
+          "teds": null,
+          "heading_precision": 1.0,
+          "heading_recall": 0.25,
+          "heading_f1": 0.4,
+          "seconds": 0.313,
+          "chars": 1339
+        },
+        "pymupdf4llm": {
+          "cer": 0.0,
+          "wer": 0.0,
+          "teds": null,
+          "heading_precision": 0.375,
+          "heading_recall": 0.375,
+          "heading_f1": 0.375,
+          "seconds": 0.408,
+          "chars": 1356
+        },
+        "markitdown": {
+          "cer": 0.0047,
+          "wer": 0.0121,
+          "teds": null,
+          "heading_precision": 0.0,
+          "heading_recall": 0.0,
+          "heading_f1": 0.0,
+          "seconds": 0.251,
+          "chars": 1308
+        }
+      }
+    },
+    {
+      "filename": "02_bilingual_report.pdf",
+      "category": "bilingual_prose",
+      "has_tables": false,
+      "heading_count": 5,
+      "engines": {
+        "Parse-Everything (keyless)": {
+          "cer": 0.0,
+          "wer": 0.0,
+          "teds": null,
+          "heading_precision": 1.0,
+          "heading_recall": 0.6,
+          "heading_f1": 0.75,
+          "seconds": 0.619,
+          "chars": 700
+        },
+        "opendataloader-pdf": {
+          "cer": 0.0,
+          "wer": 0.0,
+          "teds": null,
+          "heading_precision": 1.0,
+          "heading_recall": 0.6,
+          "heading_f1": 0.75,
+          "seconds": 0.277,
+          "chars": 700
+        },
+        "pymupdf4llm": {
+          "cer": 0.0,
+          "wer": 0.0,
+          "teds": null,
+          "heading_precision": 0.6,
+          "heading_recall": 0.6,
+          "heading_f1": 0.6,
+          "seconds": 0.099,
+          "chars": 713
+        },
+        "markitdown": {
+          "cer": 0.0,
+          "wer": 0.0,
+          "teds": null,
+          "heading_precision": 0.0,
+          "heading_recall": 0.0,
+          "heading_f1": 0.0,
+          "seconds": 0.105,
+          "chars": 686
+        }
+      }
+    },
+    {
+      "filename": "03_bordered_table.pdf",
+      "category": "bordered_table",
+      "has_tables": true,
+      "heading_count": 2,
+      "engines": {
+        "Parse-Everything (keyless)": {
+          "cer": 0.0,
+          "wer": 0.0,
+          "teds": 1.0,
+          "heading_precision": 1.0,
+          "heading_recall": 1.0,
+          "heading_f1": 1.0,
+          "seconds": 0.652,
+          "chars": 669
+        },
+        "opendataloader-pdf": {
+          "cer": 0.0,
+          "wer": 0.0,
+          "teds": 1.0,
+          "heading_precision": 1.0,
+          "heading_recall": 1.0,
+          "heading_f1": 1.0,
+          "seconds": 0.378,
+          "chars": 669
+        },
+        "pymupdf4llm": {
+          "cer": 0.0,
+          "wer": 0.0,
+          "teds": 1.0,
+          "heading_precision": 0.5,
+          "heading_recall": 0.5,
+          "heading_f1": 0.5,
+          "seconds": 0.177,
+          "chars": 675
+        },
+        "markitdown": {
+          "cer": 0.0,
+          "wer": 0.0,
+          "teds": 0.8769,
+          "heading_precision": 0.0,
+          "heading_recall": 0.0,
+          "heading_f1": 0.0,
+          "seconds": 0.12,
+          "chars": 1075
+        }
+      }
+    },
+    {
+      "filename": "04_borderless_table.pdf",
+      "category": "borderless_table",
+      "has_tables": true,
+      "heading_count": 2,
+      "engines": {
+        "Parse-Everything (keyless)": {
+          "cer": 0.0,
+          "wer": 0.0,
+          "teds": 0.0,
+          "heading_precision": 0.5,
+          "heading_recall": 1.0,
+          "heading_f1": 0.6667,
+          "seconds": 0.679,
+          "chars": 577
+        },
+        "opendataloader-pdf": {
+          "cer": 0.0,
+          "wer": 0.0,
+          "teds": 0.0,
+          "heading_precision": 0.5,
+          "heading_recall": 1.0,
+          "heading_f1": 0.6667,
+          "seconds": 0.334,
+          "chars": 577
+        },
+        "pymupdf4llm": {
+          "cer": 0.0,
+          "wer": 0.0,
+          "teds": 0.86,
+          "heading_precision": 0.5,
+          "heading_recall": 0.5,
+          "heading_f1": 0.5,
+          "seconds": 0.153,
+          "chars": 609
+        },
+        "markitdown": {
+          "cer": 0.0,
+          "wer": 0.0,
+          "teds": 0.8214,
+          "heading_precision": 0.0,
+          "heading_recall": 0.0,
+          "heading_f1": 0.0,
+          "seconds": 0.111,
+          "chars": 871
+        }
+      }
+    },
+    {
+      "filename": "05_multipage_split_table.pdf",
+      "category": "multipage_split_table",
+      "has_tables": true,
+      "heading_count": 2,
+      "engines": {
+        "Parse-Everything (keyless)": {
+          "cer": 0.0,
+          "wer": 0.0,
+          "teds": 1.0,
+          "heading_precision": 0.6667,
+          "heading_recall": 1.0,
+          "heading_f1": 0.8,
+          "seconds": 1.05,
+          "chars": 749
+        },
+        "opendataloader-pdf": {
+          "cer": 0.0729,
+          "wer": 0.0741,
+          "teds": 0.3525,
+          "heading_precision": 0.6667,
+          "heading_recall": 1.0,
+          "heading_f1": 0.8,
+          "seconds": 0.397,
+          "chars": 826
+        },
+        "pymupdf4llm": {
+          "cer": 0.0729,
+          "wer": 0.0741,
+          "teds": 0.3525,
+          "heading_precision": 0.5,
+          "heading_recall": 0.5,
+          "heading_f1": 0.5,
+          "seconds": 0.246,
+          "chars": 829
+        },
+        "markitdown": {
+          "cer": 0.0729,
+          "wer": 0.0741,
+          "teds": 0.2342,
+          "heading_precision": 0.0,
+          "heading_recall": 0.0,
+          "heading_f1": 0.0,
+          "seconds": 0.139,
+          "chars": 1411
+        }
+      }
+    },
+    {
+      "filename": "06_mixed_report.pdf",
+      "category": "mixed_report",
+      "has_tables": true,
+      "heading_count": 4,
+      "engines": {
+        "Parse-Everything (keyless)": {
+          "cer": 0.0,
+          "wer": 0.0,
+          "teds": 1.0,
+          "heading_precision": 1.0,
+          "heading_recall": 1.0,
+          "heading_f1": 1.0,
+          "seconds": 0.767,
+          "chars": 940
+        },
+        "opendataloader-pdf": {
+          "cer": 0.0,
+          "wer": 0.0,
+          "teds": 1.0,
+          "heading_precision": 1.0,
+          "heading_recall": 1.0,
+          "heading_f1": 1.0,
+          "seconds": 0.37,
+          "chars": 940
+        },
+        "pymupdf4llm": {
+          "cer": 0.0,
+          "wer": 0.0,
+          "teds": 1.0,
+          "heading_precision": 0.5,
+          "heading_recall": 0.5,
+          "heading_f1": 0.5,
+          "seconds": 0.191,
+          "chars": 949
+        },
+        "markitdown": {
+          "cer": 0.0,
+          "wer": 0.0,
+          "teds": 0.8621,
+          "heading_precision": 0.0,
+          "heading_recall": 0.0,
+          "heading_f1": 0.0,
+          "seconds": 0.101,
+          "chars": 1329
+        }
+      }
+    }
+  ]
+}

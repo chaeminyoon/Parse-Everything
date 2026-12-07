@@ -1,0 +1,155 @@
+{
+  "suite": "Parse-Everything External Ground-Truth PDF Suite (v1)",
+  "font_used": "Arial Unicode.ttf",
+  "documents": [
+    {
+      "filename": "01_nested_technical_spec.pdf",
+      "category": "nested_headings",
+      "reference_text": "1. System Architecture Specification The parsing workflow converts heterogeneous technical documents into structured Markdown while preserving reading order, section hierarchy, and tabular evidence. 1.1 Ingestion Pipeline 1.1.1 Document Normalization Each incoming file is validated by media signature, normalized to UTF-8 encoding, and indexed per page before entering the parser pool. Normalize Unicode whitespace and strip control bytes. Preserve page boundary markers for multi-page traceability. Reject malformed patches that omit source numeric tokens. 1.1.2 Metadata Extraction Page dimensions, embedded bookmark outlines, and raster density diagnostics are recorded as immutable source metadata. 1.2 Evaluation Contract 1.2.1 Deterministic Scoring Deterministic checks verify token coverage, heading continuity, and table cell alignment prior to any optional model-assisted repair step. 2. Deployment Requirements 2.1 Runtime Constraints Keyless deployments execute offline with zero external network calls and enforce strict rollback guarantees whenever a repair candidate degrades quality. Python 3.11 or newer runtime with PyMuPDF installed. Java 17 or newer for opendataloader-pdf subprocess execution. Deterministic execution ceiling under 10 seconds per short report.",
+      "tables_html": [],
+      "headings": [
+        [
+          1,
+          "1. System Architecture Specification"
+        ],
+        [
+          2,
+          "1.1 Ingestion Pipeline"
+        ],
+        [
+          3,
+          "1.1.1 Document Normalization"
+        ],
+        [
+          3,
+          "1.1.2 Metadata Extraction"
+        ],
+        [
+          2,
+          "1.2 Evaluation Contract"
+        ],
+        [
+          3,
+          "1.2.1 Deterministic Scoring"
+        ],
+        [
+          1,
+          "2. Deployment Requirements"
+        ],
+        [
+          2,
+          "2.1 Runtime Constraints"
+        ]
+      ]
+    },
+    {
+      "filename": "02_bilingual_report.pdf",
+      "category": "bilingual_prose",
+      "reference_text": "제1장 환경영향 모니터링 개요 본 보고서는 연안 개발 사업 구역의 2026년 2분기 수질 및 대기질 측정 결과를 요약한다. All field measurements follow KMOE QA/QC protocols with dual sensor calibration. 1.1 수질 및 대기 측정 기준 해양 수질 기준은 BOD 2.0 mg/L 이하, COD 2.5 mg/L 이하로 설정되었으며, 대기질 미세먼지 PM10 일평균 농도는 45 ug/m3 이내에서 안정적으로 유지되었다. 1.2 데이터 검증 및 보고 절차 Automated ingestion pipelines validate timestamp continuity, missing sensor flags, and unit consistency before publishing weekly compliance summaries. 제2장 현장 조사 결과 총 12개 연안 정점에서 수집된 480건의 시료 중 기준치 초과 사례는 0건으로 확인되었다. Turbidity spikes during storm events returned to baseline within 18 hours. 2.1 주요 권고 사항 향후 동계 계절풍 기간에는 부유사 확산 방지막의 고정 상태를 주 2회 점검하고 raw telemetry logs를 아카이브에 영구 보관할 것을 권고한다.",
+      "tables_html": [],
+      "headings": [
+        [
+          1,
+          "제1장 환경영향 모니터링 개요"
+        ],
+        [
+          2,
+          "1.1 수질 및 대기 측정 기준"
+        ],
+        [
+          2,
+          "1.2 데이터 검증 및 보고 절차"
+        ],
+        [
+          1,
+          "제2장 현장 조사 결과"
+        ],
+        [
+          2,
+          "2.1 주요 권고 사항"
+        ]
+      ]
+    },
+    {
+      "filename": "03_bordered_table.pdf",
+      "category": "bordered_table",
+      "reference_text": "Quarterly Financial and Operational Metrics 3.1 Regional Performance Summary The following table summarizes audited quarterly revenue, operating margin, active deployments, and SLA compliance across five regional clusters. Region Revenue ($M) Margin (%) Nodes Latency (ms) SLA (%) Seoul-KR 42.8 24.5 128 14.2 99.95 Tokyo-JP 38.1 21.9 112 16.8 99.92 Singapore 29.4 26.1 96 19.4 99.98 Frankfurt 51.0 23.2 164 18.1 99.94 Virginia-US 64.7 27.8 210 12.6 99.99 Oregon-US 33.5 22.4 104 15.9 99.91 Total / Avg 259.5 24.3 814 16.2 99.95 All figures reflect GAAP-aligned quarterly closes verified prior to board distribution.",
+      "tables_html": [
+        "<table><thead><tr><th>Region</th><th>Revenue ($M)</th><th>Margin (%)</th><th>Nodes</th><th>Latency (ms)</th><th>SLA (%)</th></tr></thead><tbody><tr><td>Seoul-KR</td><td>42.8</td><td>24.5</td><td>128</td><td>14.2</td><td>99.95</td></tr><tr><td>Tokyo-JP</td><td>38.1</td><td>21.9</td><td>112</td><td>16.8</td><td>99.92</td></tr><tr><td>Singapore</td><td>29.4</td><td>26.1</td><td>96</td><td>19.4</td><td>99.98</td></tr><tr><td>Frankfurt</td><td>51.0</td><td>23.2</td><td>164</td><td>18.1</td><td>99.94</td></tr><tr><td>Virginia-US</td><td>64.7</td><td>27.8</td><td>210</td><td>12.6</td><td>99.99</td></tr><tr><td>Oregon-US</td><td>33.5</td><td>22.4</td><td>104</td><td>15.9</td><td>99.91</td></tr><tr><td>Total / Avg</td><td>259.5</td><td>24.3</td><td>814</td><td>16.2</td><td>99.95</td></tr></tbody></table>"
+      ],
+      "headings": [
+        [
+          1,
+          "Quarterly Financial and Operational Metrics"
+        ],
+        [
+          2,
+          "3.1 Regional Performance Summary"
+        ]
+      ]
+    },
+    {
+      "filename": "04_borderless_table.pdf",
+      "category": "borderless_table",
+      "reference_text": "Sensor Calibration Schedule 4.1 Station Baseline Parameters Field instrumentation listed below uses whitespace-aligned tabular formatting without vertical grid borders. Station ID Parameter Sensor Model Interval (d) Drift Limit ST-101 Dissolved Oxygen Optode-4835 30 0.05 mg/L ST-102 Turbidity OBS-501 14 1.20 NTU ST-103 Salinity CTD-SBE37 45 0.02 PSU ST-104 pH Value ProDSS-pH 14 0.04 pH ST-105 Current Speed ADCP-600 90 0.50 cm/s ST-106 Wave Height Waverider-D4 60 0.03 m Stations exceeding drift limits require immediate bench recalibration.",
+      "tables_html": [
+        "<table><thead><tr><th>Station ID</th><th>Parameter</th><th>Sensor Model</th><th>Interval (d)</th><th>Drift Limit</th></tr></thead><tbody><tr><td>ST-101</td><td>Dissolved Oxygen</td><td>Optode-4835</td><td>30</td><td>0.05 mg/L</td></tr><tr><td>ST-102</td><td>Turbidity</td><td>OBS-501</td><td>14</td><td>1.20 NTU</td></tr><tr><td>ST-103</td><td>Salinity</td><td>CTD-SBE37</td><td>45</td><td>0.02 PSU</td></tr><tr><td>ST-104</td><td>pH Value</td><td>ProDSS-pH</td><td>14</td><td>0.04 pH</td></tr><tr><td>ST-105</td><td>Current Speed</td><td>ADCP-600</td><td>90</td><td>0.50 cm/s</td></tr><tr><td>ST-106</td><td>Wave Height</td><td>Waverider-D4</td><td>60</td><td>0.03 m</td></tr></tbody></table>"
+      ],
+      "headings": [
+        [
+          1,
+          "Sensor Calibration Schedule"
+        ],
+        [
+          2,
+          "4.1 Station Baseline Parameters"
+        ]
+      ]
+    },
+    {
+      "filename": "05_multipage_split_table.pdf",
+      "category": "multipage_split_table",
+      "reference_text": "Annual Hydrology Monitoring Log 5.1 Station Measurement Series The monthly discharge and suspended sediment series below spans two pages with a repeated column header on page two. Month Flow (m3/s) Sediment (mg/L) Temp (C) Status 2026-01 118.4 12.1 5.2 Normal 2026-02 124.9 13.8 6.0 Normal 2026-03 156.2 18.4 9.1 Normal 2026-04 189.0 22.7 13.4 Normal 2026-05 210.5 24.9 17.8 Normal 2026-06 285.3 39.2 21.5 Advisory 2026-07 412.6 68.5 24.9 FloodWatch 2026-08 398.1 61.0 25.7 FloodWatch 2026-09 244.8 31.4 21.3 Normal 2026-10 167.3 19.2 15.6 Normal 2026-11 139.0 14.5 10.4 Normal 2026-12 121.7 11.9 6.3 Normal Annual mean discharge was 214.0 m3/s with peak sediment load recorded in July.",
+      "tables_html": [
+        "<table><thead><tr><th>Month</th><th>Flow (m3/s)</th><th>Sediment (mg/L)</th><th>Temp (C)</th><th>Status</th></tr></thead><tbody><tr><td>2026-01</td><td>118.4</td><td>12.1</td><td>5.2</td><td>Normal</td></tr><tr><td>2026-02</td><td>124.9</td><td>13.8</td><td>6.0</td><td>Normal</td></tr><tr><td>2026-03</td><td>156.2</td><td>18.4</td><td>9.1</td><td>Normal</td></tr><tr><td>2026-04</td><td>189.0</td><td>22.7</td><td>13.4</td><td>Normal</td></tr><tr><td>2026-05</td><td>210.5</td><td>24.9</td><td>17.8</td><td>Normal</td></tr><tr><td>2026-06</td><td>285.3</td><td>39.2</td><td>21.5</td><td>Advisory</td></tr><tr><td>2026-07</td><td>412.6</td><td>68.5</td><td>24.9</td><td>FloodWatch</td></tr><tr><td>2026-08</td><td>398.1</td><td>61.0</td><td>25.7</td><td>FloodWatch</td></tr><tr><td>2026-09</td><td>244.8</td><td>31.4</td><td>21.3</td><td>Normal</td></tr><tr><td>2026-10</td><td>167.3</td><td>19.2</td><td>15.6</td><td>Normal</td></tr><tr><td>2026-11</td><td>139.0</td><td>14.5</td><td>10.4</td><td>Normal</td></tr><tr><td>2026-12</td><td>121.7</td><td>11.9</td><td>6.3</td><td>Normal</td></tr></tbody></table>"
+      ],
+      "headings": [
+        [
+          1,
+          "Annual Hydrology Monitoring Log"
+        ],
+        [
+          2,
+          "5.1 Station Measurement Series"
+        ]
+      ]
+    },
+    {
+      "filename": "06_mixed_report.pdf",
+      "category": "mixed_report",
+      "reference_text": "Environmental Baseline Assessment Baseline coastal surveys were conducted prior to dredging operations along the southern berth corridor. Measurements cover water chemistry and daytime construction noise. 6.1 Marine Water Quality Zone BOD (mg/L) COD (mg/L) SS (mg/L) TN (mg/L) North-A 1.4 1.9 6.8 0.28 Center-B 1.7 2.1 8.4 0.34 South-C 1.2 1.6 5.5 0.24 Suspended solids stayed below the 15.0 mg/L threshold across all three sampling zones, confirming stable pre-construction dispersion conditions. 6.2 Acoustic Noise Monitoring Receptor Baseline dB(A) Predicted dB(A) Limit dB(A) Margin Village-1 52.4 58.1 65.0 6.9 School-2 49.8 55.6 60.0 4.4 Harbor-3 57.2 61.9 70.0 8.1 6.2.1 Mitigation Summary Installing 3.0 m temporary acoustic barriers and restricting pile driving to 08:00-17:00 maintains at least 4.4 dB(A) compliance margin at sensitive receptors.",
+      "tables_html": [
+        "<table><thead><tr><th>Zone</th><th>BOD (mg/L)</th><th>COD (mg/L)</th><th>SS (mg/L)</th><th>TN (mg/L)</th></tr></thead><tbody><tr><td>North-A</td><td>1.4</td><td>1.9</td><td>6.8</td><td>0.28</td></tr><tr><td>Center-B</td><td>1.7</td><td>2.1</td><td>8.4</td><td>0.34</td></tr><tr><td>South-C</td><td>1.2</td><td>1.6</td><td>5.5</td><td>0.24</td></tr></tbody></table>",
+        "<table><thead><tr><th>Receptor</th><th>Baseline dB(A)</th><th>Predicted dB(A)</th><th>Limit dB(A)</th><th>Margin</th></tr></thead><tbody><tr><td>Village-1</td><td>52.4</td><td>58.1</td><td>65.0</td><td>6.9</td></tr><tr><td>School-2</td><td>49.8</td><td>55.6</td><td>60.0</td><td>4.4</td></tr><tr><td>Harbor-3</td><td>57.2</td><td>61.9</td><td>70.0</td><td>8.1</td></tr></tbody></table>"
+      ],
+      "headings": [
+        [
+          1,
+          "Environmental Baseline Assessment"
+        ],
+        [
+          2,
+          "6.1 Marine Water Quality"
+        ],
+        [
+          2,
+          "6.2 Acoustic Noise Monitoring"
+        ],
+        [
+          3,
+          "6.2.1 Mitigation Summary"
+        ]
+      ]
+    }
+  ]
+}

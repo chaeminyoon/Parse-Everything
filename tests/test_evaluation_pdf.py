@@ -414,3 +414,68 @@ def test_pdf_table_issue_taxonomy_uses_support_parser_table_region_metadata(tmp_
     metrics = DeterministicEvaluator(WorkflowConfig()).evaluate(source, candidate)
 
     assert metrics.table_issues == [TABLE_ISSUE_SPLIT_MULTIPAGE]
+
+
+def test_pdf_structure_retention_penalizes_heading_order_inversion(tmp_path) -> None:
+    source_text = "제4장 지역개황 4.1 지리적 특성 4.2 토지이용 현황"
+    ordered_candidate = ParseCandidate(
+        parser_name="parser",
+        content="# 제4장 지역개황\n## 4.1 지리적 특성\n## 4.2 토지이용 현황",
+        format_name="md",
+    )
+    inverted_candidate = ParseCandidate(
+        parser_name="parser",
+        content="## 4.2 토지이용 현황\n## 4.1 지리적 특성\n# 제4장 지역개황",
+        format_name="md",
+    )
+    source = _build_source(tmp_path, "application/pdf", source_text, ".pdf")
+    evaluator = DeterministicEvaluator(WorkflowConfig(judge_weight=0))
+
+    ordered_score = evaluator.evaluate(source, ordered_candidate).structure_retention
+    inverted_score = evaluator.evaluate(source, inverted_candidate).structure_retention
+
+    assert ordered_score == 1.0
+    assert inverted_score < 0.7
+
+
+def test_pdf_structure_retention_penalizes_hierarchy_skips_flattening_and_duplication(tmp_path) -> None:
+    source_text = "제4장 지역개황 4.1 개요 가. 세부항목"
+    source = _build_source(tmp_path, "application/pdf", source_text, ".pdf")
+    evaluator = DeterministicEvaluator(WorkflowConfig(judge_weight=0))
+
+    clean = ParseCandidate(
+        parser_name="parser",
+        content="# 제4장 지역개황\n## 4.1 개요\n### 가. 세부항목",
+        format_name="md",
+    )
+    skipped_levels = ParseCandidate(
+        parser_name="parser",
+        content="# 제4장 지역개황\n#### 4.1 개요\n#### 가. 세부항목",
+        format_name="md",
+    )
+    flattened_levels = ParseCandidate(
+        parser_name="parser",
+        content="# 제4장 지역개황\n# 4.1 개요\n# 가. 세부항목",
+        format_name="md",
+    )
+    duplicated_headings = ParseCandidate(
+        parser_name="parser",
+        content="# 제4장 지역개황\n## 4.1 개요\n## 4.1 개요\n## 4.1 개요\n### 가. 세부항목",
+        format_name="md",
+    )
+
+    clean_score = evaluator.evaluate(source, clean).structure_retention
+    assert clean_score == 1.0
+    assert evaluator.evaluate(source, skipped_levels).structure_retention < 0.8
+    assert evaluator.evaluate(source, flattened_levels).structure_retention < 0.8
+    assert evaluator.evaluate(source, duplicated_headings).structure_retention < 0.7
+
+
+def test_markdown_structure_retention_penalizes_order_inversion_and_level_skips() -> None:
+    source_text = "# Overview\n## Methods\n### Metrics"
+    inverted = "### Metrics\n## Methods\n# Overview"
+    skipped = "# Overview\n#### Methods\n##### Metrics"
+
+    assert calculate_structure_retention(source_text, source_text) == 1.0
+    assert calculate_structure_retention(source_text, inverted) < 0.7
+    assert calculate_structure_retention(source_text, skipped) < 0.8

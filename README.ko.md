@@ -138,6 +138,36 @@ graph TB
 
 재현: `uv sync --extra bench --extra bench-docling && uv run python benchmarks/run_head_to_head.py data/*.pdf`
 
+### 4. 외부 Ground-Truth 벤치마크 (CER / WER / 정식 TEDS / Heading Tree F1)
+
+자체 채점기 편향을 배제하기 위해 [benchmarks/independent_metrics.py](benchmarks/independent_metrics.py)는 `src/parsing_agent`와 완전히 분리된 외부 지표(Levenshtein 기반 CER/WER, Zhang-Shasha 트리 편집 거리 기반 정식 `TEDS`, 순서 보존 `(level, text)` Heading Tree F1)를 구현합니다. [benchmarks/build_gt_pdfs.py](benchmarks/build_gt_pdfs.py)로 생성한 결정적 GT PDF 6종(중첩 헤딩 기술 사양서, 한영 혼합 보고서, 괘선 표, 무괘선 공백 표, 2페이지 분할 표, 혼합 2표 보고서)에서 측정한 결과는 다음과 같습니다.
+
+| 엔진 | Mean CER ↓ | Mean WER ↓ | Mean TEDS (표 4종) ↑ | Mean Heading F1 ↑ | Median Time (s) |
+|---|---:|---:|---:|---:|---:|
+| **Parse-Everything (keyless)** | **0.0016** | **0.0061** | 0.7500 | **0.7694** | 0.68 |
+| [opendataloader-pdf](https://github.com/opendataloader-project/opendataloader-pdf) | 0.0137 | 0.0184 | 0.5881 | **0.7694** | 0.35 |
+| [pymupdf4llm](https://github.com/pymupdf/pymupdf4llm) | 0.0122 | 0.0123 | **0.8031** | 0.4958 | 0.18 |
+| [markitdown](https://github.com/microsoft/markitdown) | 0.0129 | 0.0144 | 0.6986 | 0.0000 | 0.12 |
+
+핵심 관찰([benchmarks/results/independent_gt_results.md](benchmarks/results/independent_gt_results.md)):
+- **최저 텍스트 오류 및 공동 최고 헤딩 복원**: `Parse-Everything (keyless)`가 최저 CER(`0.0016`)·WER(`0.0061`)과 공동 최고 Heading F1(`0.7694`)을 기록했습니다(`markitdown`은 `#` 헤딩 미생성으로 `0.0000`).
+- **다중페이지 분할 표 복구**: `05_multipage_split_table.pdf`에서 `merge_split_tables`가 반복 헤더를 정리해 `TEDS 1.0000`, `CER/WER 0.0000`을 달성한 반면 `opendataloader-pdf`(`0.3525`), `pymupdf4llm`(`0.3525`), `markitdown`(`0.2342`)은 분할된 상태에 머물렀습니다.
+- **무괘선 표 트레이드오프**: 선택적 `docling` (`--extra bench-docling`) 미설치 시 `Parse-Everything (keyless)`는 `04_borderless_table.pdf`에서 `0.0000` TEDS를 기록해 평균 TEDS는 `pymupdf4llm`(`0.8031`)이 앞섭니다.
+
+재현: `uv sync --extra bench && uv run python benchmarks/run_independent_eval.py`
+
+### 5. 사람 라벨 골든 파일럿 ([golden/PILOT_FINDINGS.md](golden/PILOT_FINDINGS.md))
+
+실제 문서 10건 사람 라벨 파일럿(단일 평가자, 방향성 검증)에서 `llm_judge_score`(`ρ=+0.73, p=0.018`)와 `total_score`(`ρ=+0.69, p=0.027`)는 종합 품질과 유의미한 양의 상관을 보였지만, `text_coverage`(`ρ=+0.09`, 이미지 속 텍스트 미포착)와 `structure_retention`(`ρ=−0.33`, 순서 깨짐에도 `0.85+` 포화)의 맹점이 확인되었습니다.
+
+이 발견을 바탕으로 [golden/PILOT_FINDINGS.md](golden/PILOT_FINDINGS.md)의 6가지 구조 개선과 함께 `structure_retention`의 헤딩 순서 역전·계층 건너뜀(`H1 -> H4`)·평탄화·중복 헤딩 감점을 반영했습니다.
+1. `merge_split_tables`: 페이지 경계 분할 표 병합 및 반복 헤더 강등.
+2. 저신뢰 래스터 플래그: 래스터 면적 `>= 20%` 또는 이미지 블록 `>= 5개/페이지` 시 경고 기록.
+3. `docling` TableFormer 폴백: 괘선 그리드 부재 시 시각 모델 기준 그리드(`extract_reference_grids`) 공급.
+4. `remove_plain_table_remnants`: 표 인접 평문 잔재 중복 제거.
+5. 한국어 그림표 OCR (`mac-ocr`): macOS 환경에서 Apple Vision(`ocrmac`) 백엔드로 깨짐 해소.
+6. 벡터 다이어그램 판정: 흐름도(`Figure`)는 표로 강제 변환하지 않도록 종결.
+
 ## 빠른 예시 및 포맷 지원
 
 ```console
@@ -195,8 +225,9 @@ uv run pytest
 
 ## 한계와 주의사항
 
-- **자체 채점기 편향**: 위 벤치마크의 결정적 채점기는 Parse-Everything이 내부적으로 최적화하는 지표입니다. 동일 잣대 비교 방향성으로 해석해야 하며, 중립 검증 프로토콜은 `golden/` 사람 라벨 데이터에 있습니다.
-- **루프 후 정규화**: 수리가 남긴 표 잔재 제거, 병합 셀 빈 열 복제, 통합표 분리는 현 결정적 채점기가 일부 정규화를 감점할 수 있어 채점 루프 밖에서 무손실 후처리로 실행합니다.
+- **자체 채점기 편향 및 기준 텍스트 한계**: `run_head_to_head.py`는 Parse-Everything 내부 메트릭 기준 비교이며, 중립 검증은 [benchmarks/independent_metrics.py](benchmarks/independent_metrics.py)와 [golden/PILOT_FINDINGS.md](golden/PILOT_FINDINGS.md)에서 수행합니다. `structure_retention`은 순서 역전·계층 건너뜀(`H1 -> H4`)·평탄화·중복을 감점하도록 보강됐으나, `text_coverage`는 여전히 `pypdf` 추출 텍스트를 기준으로 삼습니다(저신뢰 래스터 경고로 보완).
+- **`docling` 없는 키리스 모드의 무괘선 표**: `--extra bench-docling` 미설치 시 순수 공백 정렬 무괘선 표(`04_borderless_table.pdf`)는 복원되지 않습니다(`TEDS 0.0000`).
+- **루프 후 정규화**: 수리가 남긴 표 잔재 제거, 병합 셀 빈 열 복제, 분할 표 병합은 현 결정적 채점기가 일부 정규화를 감점할 수 있어 채점 루프 밖에서 무손실 후처리로 실행합니다.
 - **북마크 없는 대형 PDF**: 100쪽 이상이면서 PDF 북마크(TOC)가 없는 문서(`kiost_2030`, 260p)에서는 구조 보존(`0.348`)이 병목으로 남습니다.
 
 ## 프로젝트 구조 및 로드맵

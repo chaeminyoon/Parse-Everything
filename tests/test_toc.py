@@ -103,3 +103,28 @@ def test_directive_triggers_on_weak_structure_for_pdf(tmp_path: Path) -> None:
     routes = {d.route_name for d in _classify_repair_directives(source, candidate, weak)}
 
     assert "restore_headings_from_toc" in routes
+
+
+def test_toc_structure_metric_penalizes_inverted_order_and_flattened_headings(tmp_path: Path) -> None:
+    source = _source(_pdf_with_toc(tmp_path), text="원문 텍스트 줄")
+    evaluator = DeterministicEvaluator(config=WorkflowConfig(judge_weight=0))
+
+    inverted = ParseCandidate(
+        parser_name="p",
+        content="## 1.1 Data Access\n둘째 본문\n# 1. General Guidance\n본문",
+        format_name="md",
+    )
+    flattened = ParseCandidate(
+        parser_name="p",
+        content="# 1. General Guidance\n본문\n# 1.1 Data Access\n둘째 본문",
+        format_name="md",
+    )
+    skipped = ParseCandidate(
+        parser_name="p",
+        content="# 1. General Guidance\n본문\n#### 1.1 Data Access\n둘째 본문",
+        format_name="md",
+    )
+
+    assert evaluator.evaluate(source, inverted).structure_retention < 0.75
+    assert evaluator.evaluate(source, flattened).structure_retention < 0.75
+    assert evaluator.evaluate(source, skipped).structure_retention < 0.8

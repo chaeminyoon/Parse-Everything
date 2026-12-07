@@ -41,6 +41,22 @@ def _normalize(text: str) -> str:
     return " ".join(_MD_HEADING_RE.sub("", text).split()).lower()
 
 
+def _lcs_int_length(seq_a: list[int], seq_b: list[int]) -> int:
+    if not seq_a or not seq_b:
+        return 0
+    dp = [0] * (len(seq_b) + 1)
+    for item_a in seq_a:
+        prev = 0
+        for idx, item_b in enumerate(seq_b, start=1):
+            cur = dp[idx]
+            if item_a == item_b:
+                dp[idx] = prev + 1
+            elif dp[idx - 1] > dp[idx]:
+                dp[idx] = dp[idx - 1]
+            prev = cur
+    return dp[-1]
+
+
 def toc_title_coverage(toc: list[tuple[int, str, int]], candidate_text: str) -> float | None:
     """후보 텍스트에 살아남은 TOC 제목의 비율. TOC가 없으면 None."""
     if not toc:
@@ -48,6 +64,60 @@ def toc_title_coverage(toc: list[tuple[int, str, int]], candidate_text: str) -> 
     haystack = _normalize(candidate_text)
     found = sum(1 for _, title, _ in toc if _normalize(title) and _normalize(title) in haystack)
     return found / len(toc)
+
+
+def toc_structure_retention(toc: list[tuple[int, str, int]], candidate_text: str) -> float | None:
+    """TOC 순서·헤딩 형식·계층 깊이를 함께 검증하는 구조 보존 하한."""
+    if not toc:
+        return None
+
+    lines = candidate_text.splitlines()
+    normalized_lines: list[tuple[int, str, int]] = []
+    for line_idx, raw_line in enumerate(lines):
+        heading_match = _MD_HEADING_RE.match(raw_line)
+        heading_level = len(heading_match.group(0).strip()) if heading_match else 0
+        normalized_line = _normalize(raw_line)
+        if normalized_line:
+            normalized_lines.append((line_idx, normalized_line, heading_level))
+
+    haystack = _normalize(candidate_text)
+    # (candidate_pos, toc_idx, is_heading, actual_level)
+    matched: list[tuple[int, int, bool, int]] = []
+    for toc_idx, (_, title, _) in enumerate(toc):
+        key = _normalize(title)
+        if not key:
+            continue
+        best_line: tuple[int, bool, int] | None = None
+        for line_idx, norm_line, h_level in normalized_lines:
+            if key in norm_line:
+                if h_level > 0:
+                    best_line = (line_idx * 10000, True, h_level)
+                    break
+                if best_line is None:
+                    best_line = (line_idx * 10000, False, 0)
+        if best_line is not None:
+            matched.append((best_line[0], toc_idx, best_line[1], best_line[2]))
+            continue
+        pos = haystack.find(key)
+        if pos >= 0:
+            matched.append((100_000_000 + pos, toc_idx, False, 0))
+
+    if not matched:
+        return 0.0
+
+    matched.sort(key=lambda item: (item[0], item[1]))
+    observed_toc_order = [item[1] for item in matched]
+    ordered_hits = _lcs_int_length(list(range(len(toc))), observed_toc_order)
+    order_recall = ordered_hits / len(toc)
+
+    heading_hits = sum(1 for _, _, is_h, _ in matched if is_h)
+    format_factor = 0.65 + 0.35 * (heading_hits / len(matched))
+
+    expected_levels = len({level for level, _, _ in toc})
+    actual_levels = {lvl for _, _, is_h, lvl in matched if is_h and lvl > 0}
+    flatten_factor = 0.75 if (expected_levels >= 2 and len(matched) >= 2 and len(actual_levels) <= 1) else 1.0
+
+    return max(0.0, min(1.0, order_recall * format_factor * flatten_factor))
 
 
 def restore_headings_from_toc(source: DocumentSource, content: str) -> str:

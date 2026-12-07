@@ -201,21 +201,123 @@ def _calculate_plain_text_structure_similarity(source_text: str, candidate_text:
     return (line_count_score + paragraph_count_score) / 2
 
 
+_MD_ATX_HEADING_CAPTURE_RE = re.compile(r"^\s{0,3}(#{1,6})\s+(.+?)\s*#*\s*$")
+_MD_CODE_FENCE_RE = re.compile(r"^\s{0,3}(`{3,}|~{3,})")
+
+
+def _lcs_seq_length(seq_a: list[Any], seq_b: list[Any]) -> int:
+    if not seq_a or not seq_b:
+        return 0
+    dp = [0] * (len(seq_b) + 1)
+    for item_a in seq_a:
+        prev = 0
+        for idx, item_b in enumerate(seq_b, start=1):
+            cur = dp[idx]
+            if item_a == item_b:
+                dp[idx] = prev + 1
+            elif dp[idx - 1] > dp[idx]:
+                dp[idx] = dp[idx - 1]
+            prev = cur
+    return dp[-1]
+
+
+def _extract_markdown_headings(text: str) -> list[tuple[int, str]]:
+    headings: list[tuple[int, str]] = []
+    in_fence = False
+    fence_char = ""
+    for line in text.splitlines():
+        fence_match = _MD_CODE_FENCE_RE.match(line)
+        if fence_match:
+            marker = fence_match.group(1)[0]
+            if not in_fence:
+                in_fence = True
+                fence_char = marker
+                continue
+            if marker == fence_char:
+                in_fence = False
+                fence_char = ""
+                continue
+        if in_fence:
+            continue
+        match = _MD_ATX_HEADING_CAPTURE_RE.match(line)
+        if not match:
+            continue
+        level = len(match.group(1))
+        normalized_title = _normalize_text(match.group(2))
+        if normalized_title:
+            headings.append((level, normalized_title))
+    return headings
+
+
+def _heading_tree_penalty(
+    source_text: str,
+    candidate_text: str,
+    *,
+    expected_levels: int = 1,
+) -> float:
+    """헤딩 계층 건너뜀(H1→H4), 평탄화(다계층→단일레벨), 중복 헤딩 폭증을 감점한다."""
+    headings = _extract_markdown_headings(candidate_text)
+    if not headings:
+        return 0.25 if expected_levels >= 2 else 0.0
+
+    skip_count = 1 if headings[0][0] >= 4 else 0
+    for idx in range(1, len(headings)):
+        if headings[idx][0] - headings[idx - 1][0] > 1:
+            skip_count += 1
+    skip_penalty = min(0.45, 0.25 * skip_count) if skip_count > 0 else 0.0
+
+    distinct_levels = {level for level, _ in headings}
+    flatten_penalty = 0.25 if (expected_levels >= 2 and len(headings) >= 2 and len(distinct_levels) <= 1) else 0.0
+
+    cand_counts = Counter(title for _, title in headings)
+    source_norm = _normalize_text(source_text)
+    dup_excess = 0
+    for title, count in cand_counts.items():
+        if count <= 1:
+            continue
+        allowed = max(1, source_norm.count(title)) if title else 1
+        dup_excess += max(0, count - allowed)
+    dup_penalty = min(0.5, 0.15 + 0.25 * (dup_excess / len(headings))) if dup_excess > 0 else 0.0
+
+    return min(0.85, skip_penalty + flatten_penalty + dup_penalty)
+
+
 def calculate_structure_retention(source_text: str, candidate_text: str) -> float:
     """문서 구조가 얼마나 유지됐는지 점수화한다.
 
-    일반 텍스트에서는 heading, list, table 개수를 비교한다. 이런 구조
-    마커가 원문에 거의 없으면 문단 수와 비어 있지 않은 줄 수를 비교하는
-    완화된 방식으로 계산한다.
+    일반 텍스트에서는 heading, list, table 개수를 비교하되, 마크다운 헤딩이
+    있는 경우 순서 역전·계층 건너뜀(H1→H4)·평탄화·중복 폭증을 함께 감점한다.
+    이런 구조 마커가 원문에 거의 없으면 문단/줄 수 기반으로 계산한다.
     """
     source_counts = _count_structural_lines(source_text)
     candidate_counts = _count_structural_lines(candidate_text)
     kinds = ("heading", "list", "table")
     relevant_kinds = [kind for kind in kinds if source_counts[kind] > 0]
     if not relevant_kinds:
-        return _calculate_plain_text_structure_similarity(source_text, candidate_text)
-    scores = [_count_similarity(source_counts[kind], candidate_counts[kind]) for kind in relevant_kinds]
-    return sum(scores) / len(scores)
+        base_score = _calculate_plain_text_structure_similarity(source_text, candidate_text)
+        penalty = _heading_tree_penalty(source_text, candidate_text, expected_levels=1)
+        return _clamp(base_score * (1.0 - penalty))
+
+    scores: list[float] = []
+    source_headings = _extract_markdown_headings(source_text)
+    candidate_headings = _extract_markdown_headings(candidate_text)
+    for kind in relevant_kinds:
+        count_score = _count_similarity(source_counts[kind], candidate_counts[kind])
+        if kind == "heading" and source_headings and candidate_headings:
+            denom = max(len(source_headings), len(candidate_headings))
+            text_order = _lcs_seq_length(
+                [title for _, title in source_headings],
+                [title for _, title in candidate_headings],
+            ) / denom
+            pair_order = _lcs_seq_length(source_headings, candidate_headings) / denom
+            scores.append(min(count_score, 0.5 * text_order + 0.5 * pair_order))
+        else:
+            scores.append(count_score)
+
+    base_score = sum(scores) / len(scores)
+    expected_levels = len({level for level, _ in source_headings}) if source_headings else 1
+    penalty = _heading_tree_penalty(source_text, candidate_text, expected_levels=expected_levels)
+    return _clamp(base_score * (1.0 - penalty))
 
 
 def calculate_table_preservation(source_text: str, candidate_text: str) -> float:
@@ -317,31 +419,41 @@ def _structured_table_preservation(source_text: str, candidate_text: str) -> flo
     return calculate_table_preservation(source_text, candidate_text)
 
 
-def _extract_pdf_structure_cues(text: str) -> Counter[str]:
-    cues: Counter[str] = Counter()
+def _extract_pdf_structure_cue_sequence(text: str) -> list[str]:
+    positioned_cues: list[tuple[int, str]] = []
     flattened_text = " ".join(_non_empty_lines(text))
     for chapter_match in _PDF_CHAPTER_CUE_RE.finditer(flattened_text):
-        cues[f"chapter:{_normalize_text(chapter_match.group(0))}"] += 1
+        positioned_cues.append((chapter_match.start(), f"chapter:{_normalize_text(chapter_match.group(0))}"))
     for section_match in _PDF_SECTION_CUE_RE.finditer(flattened_text):
-        cues[f"section:{section_match.group(1)}"] += 1
+        positioned_cues.append((section_match.start(), f"section:{section_match.group(1)}"))
     for subsection_match in _PDF_SUBSECTION_CUE_RE.finditer(flattened_text):
-        cues[f"subsection:{subsection_match.group(1)}"] += 1
-    return cues
+        positioned_cues.append((subsection_match.start(), f"subsection:{subsection_match.group(1)}"))
+    positioned_cues.sort(key=lambda item: item[0])
+    return [cue for _, cue in positioned_cues]
+
+
+def _extract_pdf_structure_cues(text: str) -> Counter[str]:
+    return Counter(_extract_pdf_structure_cue_sequence(text))
 
 
 def _calculate_pdf_structure_retention(source_text: str, candidate_text: str) -> float:
-    """PDF 문서의 장/절 번호 cue를 기준으로 구조 보존율을 계산한다.
+    """PDF 문서의 장/절 번호 cue 순서와 헤딩 계층을 함께 기준으로 구조 보존율을 계산한다.
 
     PDF 원문 텍스트는 markdown heading이 없을 수 있으므로, 먼저 장/절/소절
-    번호 패턴을 찾는다. 그런 cue가 없을 때만 일반 구조 보존 계산으로
-    fallback 한다.
+    번호 cue 시퀀스를 찾고 순서 일치(LCS)·계층 건너뜀·평탄화·중복 헤딩을
+    반영한다. 그런 cue가 없을 때만 일반 구조 보존 계산으로 fallback 한다.
     """
-    source_cues = _extract_pdf_structure_cues(source_text)
-    if not source_cues:
+    source_seq = _extract_pdf_structure_cue_sequence(source_text)
+    if not source_seq:
         return calculate_structure_retention(source_text, candidate_text)
-    candidate_cues = _extract_pdf_structure_cues(candidate_text)
-    matched_cues = sum(min(count, candidate_cues[cue]) for cue, count in source_cues.items())
-    return matched_cues / sum(source_cues.values())
+    candidate_seq = _extract_pdf_structure_cue_sequence(candidate_text)
+    if not candidate_seq:
+        return 0.0
+    lcs_hits = _lcs_seq_length(source_seq, candidate_seq)
+    cue_score = lcs_hits / max(len(source_seq), len(candidate_seq))
+    expected_levels = len({cue.split(":", 1)[0] for cue in source_seq})
+    penalty = _heading_tree_penalty(source_text, candidate_text, expected_levels=expected_levels)
+    return _clamp(cue_score * (1.0 - penalty))
 
 
 def _extract_pdf_table_label_ids(text: str) -> list[str]:
@@ -1177,12 +1289,20 @@ class DeterministicEvaluator(CandidateEvaluator):
                 )
             )
         if _is_pdf_source(source) and getattr(self._config, "toc_structure_metric_enabled", True):
-            from parsing_agent.toc import read_pdf_toc, toc_title_coverage
+            from parsing_agent.toc import read_pdf_toc, toc_structure_retention
 
-            toc_coverage = toc_title_coverage(read_pdf_toc(source.path), candidate_text)
-            if toc_coverage is not None:
-                # 문서가 선언한 목차가 살아남은 비율은 정규식 cue보다 강한 근거다.
-                metrics.structure_retention = max(metrics.structure_retention, toc_coverage)
+            toc = read_pdf_toc(source.path)
+            toc_score = toc_structure_retention(toc, candidate_text)
+            if toc_score is not None:
+                # 문서가 선언한 목차가 순서·계층을 유지하며 살아남은 비율을 하한으로 쓴다.
+                toc_levels = len({level for level, _, _ in toc})
+                tree_penalty = _heading_tree_penalty(
+                    source_text,
+                    candidate_text,
+                    expected_levels=max(1, toc_levels),
+                )
+                adjusted_toc = _clamp(toc_score * (1.0 - tree_penalty))
+                metrics.structure_retention = max(metrics.structure_retention, adjusted_toc)
         if (
             _is_pdf_source(source)
             and metrics.table_cell_similarity is not None
