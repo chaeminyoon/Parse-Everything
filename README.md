@@ -10,7 +10,6 @@
   <a href="https://github.com/chaeminyoon/Parse-Everything/actions/workflows/ci.yml"><img src="https://github.com/chaeminyoon/Parse-Everything/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-yellow.svg" alt="License: MIT"></a>
   <img src="https://img.shields.io/badge/Python-3.11%2B-blue.svg" alt="Python 3.11+">
-  <img src="https://img.shields.io/badge/LangGraph-state%20machine-green.svg" alt="LangGraph">
 </p>
 
 Parse Everything is an agentic parsing workflow for long, table-heavy PDFs and structured office documents. Built around Korean environmental impact assessment (EIA) reports (50 to 200 pages with multi-page tables, merged cells, and broken headings), it runs a score-and-repair loop instead of relying on a single-pass parser.

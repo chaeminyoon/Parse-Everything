@@ -10,7 +10,6 @@
   <a href="https://github.com/chaeminyoon/Parse-Everything/actions/workflows/ci.yml"><img src="https://github.com/chaeminyoon/Parse-Everything/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-yellow.svg" alt="License: MIT"></a>
   <img src="https://img.shields.io/badge/Python-3.11%2B-blue.svg" alt="Python 3.11+">
-  <img src="https://img.shields.io/badge/LangGraph-state%20machine-green.svg" alt="LangGraph">
 </p>
 
 기존 단일 파서(opendataloader, PyMuPDF 계열)에 한국 환경영향평가 보고서(50~200페이지)를 입력하면 다중 페이지 표, 병합 셀, 장절 헤딩이 자주 깨집니다. Parse Everything은 파서를 갈아끼우는 대신 파싱 결과를 평가하고, 이슈 유형에 따라 수리 전략을 라우팅하며, 점수가 하락하면 이전 최고 후보로 자동 롤백하는 LangGraph 상태 머신입니다.
