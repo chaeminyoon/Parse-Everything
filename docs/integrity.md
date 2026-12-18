@@ -6,8 +6,8 @@ Run from the repository root on Python 3.12.
 
 ```bash
 uv sync --frozen --extra dev
-uv run --frozen python -m pytest -q
-uv run --frozen python -m pytest -q tests/test_parse_everything_audit.py -s
+uv run --frozen --extra dev python -m pytest -q
+uv run --frozen --extra dev python -m pytest -q tests/test_parse_everything_audit.py -s
 ```
 
 The 100-page generated fixture must retain all 100 tables, including the first ten. The test compares each output row and 300 sums against the generator's expected values. A passing arithmetic check alone cannot detect an omitted table. Historical results in benchmarks/results predate this fix. The expanded benchmark accepts --corpus-root and looks for optional PDFs under real_pdfs and expanded_corpus/pdfs. The Korean coastal sample belongs in real_pdfs/coastal-hazard-report-sample.pdf. Missing external files are skipped. Use the per-run document count.
@@ -27,8 +27,8 @@ Use trusted PDFs on a private workstation. The service accepts one request at a 
 
 ```bash
 export PARSE_LOCAL_TOKEN="$(python -c 'import secrets; print(secrets.token_hex(32))')"
-uv run --frozen --with-requirements service/requirements.txt python -m pytest -q service/check_api.py
-uv run --frozen --with-requirements service/requirements.txt uvicorn service.api:create_app --factory --host 127.0.0.1 --workers 1
+uv run --frozen --extra dev --with-requirements service/requirements.txt python -m pytest -q service/check_api.py
+uv run --frozen --extra dev --with-requirements service/requirements.txt uvicorn service.api:create_app --factory --host 127.0.0.1 --workers 1
 ```
 
 Use the same token in the client shell. POST /documents returns a run ID, Markdown, IR, verification and decision. GET /metrics reports completed runs, review counts and mean processing time. The feedback endpoint records human decisions separately and does not modify the document or train a model.
