@@ -185,3 +185,33 @@ def test_content_hash_cache_returns_instant_hit_on_repeat_run(tmp_path: Path) ->
     assert art2["parsed_output"].exists()
     assert art2["document_ir"].exists()
     assert elapsed_ms < 200.0
+
+
+def test_table_arithmetic_invariant_catches_ocr_plain_pipe_invoice_without_separator() -> None:
+    ocr_invoice = (
+        "세금계산서 요약 (INVOICE)\n"
+        "품목 | 수량 | 금액 (KRW)\n"
+        "서버 호스팅 | 1 | 100,000\n"
+        "문서 파싱 라이선스 | 2 | 200,000\n"
+        "기술 지원 | 1 | 300,000\n"
+        "합계 | 4 | 900,000\n"
+    )
+    res = check_table_arithmetic_invariants(ocr_invoice)
+    assert res["checked_sums"] == 2  # 수량 (passed) + 금액 (failed)
+    assert res["passed_sums"] == 1
+    assert len(res["violations"]) == 1
+    assert res["violations"][0].code == "table_sum_mismatch"
+
+
+def test_csv_reading_order_consistency_handles_comma_to_table_conversion() -> None:
+    from parsing_agent.verification import calculate_reading_order_consistency
+
+    src_csv = "해역,연도,사고건수\n서해,2023,120\n남해,2023,95\n동해,2023,60\n"
+    cand_md = (
+        "| 해역 | 연도 | 사고건수 |\n"
+        "| --- | --- | --- |\n"
+        "| 서해 | 2023 | 120 |\n"
+        "| 남해 | 2023 | 95 |\n"
+        "| 동해 | 2023 | 60 |\n"
+    )
+    assert calculate_reading_order_consistency(src_csv, cand_md) == 1.0

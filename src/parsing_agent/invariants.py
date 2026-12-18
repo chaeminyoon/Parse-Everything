@@ -76,19 +76,45 @@ def _parse_strict_number(cell: str) -> float | None:
         return None
 
 
+def _extract_plain_pipe_grids(candidate_text: str) -> list[list[list[str]]]:
+    """Extract grids from OCR pipe-delimited lines that lack a Markdown ``| --- |`` separator."""
+    grids: list[list[list[str]]] = []
+    current: list[list[str]] = []
+    for raw_line in candidate_text.splitlines():
+        stripped = raw_line.strip()
+        if stripped.count("|") >= 2 and not re.match(r"^\|?[\s:-]+(?:\|[\s:-]+)+\|?$", stripped):
+            cells = [c.strip() for c in stripped.strip("|").split("|")]
+            if not current or len(cells) == len(current[0]):
+                current.append(cells)
+                continue
+        if len(current) >= 4:
+            grids.append(current)
+        current = []
+        if stripped.count("|") >= 2 and not re.match(r"^\|?[\s:-]+(?:\|[\s:-]+)+\|?$", stripped):
+            current = [[c.strip() for c in stripped.strip("|").split("|")]]
+    if len(current) >= 4:
+        grids.append(current)
+    return grids
+
+
 def check_table_arithmetic_invariants(candidate_text: str) -> dict[str, Any]:
-    """Verify Total / Subtotal rows inside Markdown tables against preceding body rows."""
+    """Verify Total / Subtotal rows inside Markdown or OCR pipe-delimited tables."""
     blocks = _extract_markdown_table_blocks(candidate_text)
+    grids: list[list[list[str]]] = []
+    for block in blocks:
+        if not block or block[0].strip().lower().startswith("<table"):
+            continue
+        grid = parse_markdown_table_grid(block)
+        if len(grid) >= 4:
+            grids.append(grid)
+    if not grids:
+        grids = _extract_plain_pipe_grids(candidate_text)
+
     checked_sums = 0
     passed_sums = 0
     violations: list[InvariantViolation] = []
 
-    for table_idx, block in enumerate(blocks, start=1):
-        if not block or block[0].strip().lower().startswith("<table"):
-            continue
-        grid = parse_markdown_table_grid(block)
-        if len(grid) < 4:  # Need header + >=2 body rows + total row
-            continue
+    for table_idx, grid in enumerate(grids, start=1):
 
         headers = grid[0]
         body_rows = grid[1:]

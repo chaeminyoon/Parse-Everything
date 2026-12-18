@@ -97,7 +97,7 @@ graph TB
 | Verification & IR | `verification.py`, `invariants.py`, `document_ir.py`, `cache.py` | 13 consistency/invariant checks, HITL `auto_accept`/`human_review` gate, bbox-grounded IR, SHA-256 cache |
 | OCR | `auto` (`apple-vision` / `tesseract` / `surya` / `vlm`) | Auto-orientation (0/90/180/270°), word-level confidence scoring, low-confidence VLM escalation |
 | Tracing | LangSmith | Structured node summaries only (document bodies excluded) |
-| Tests | `pytest` (326 tests), `uv`, GitHub Actions | Offline test suite running without API keys |
+| Tests | `pytest` (328 tests), `uv`, GitHub Actions | Offline test suite running without API keys |
 
 ## Benchmarks
 
@@ -168,20 +168,20 @@ Those findings drove six concrete fixes documented in [golden/PILOT_FINDINGS.md]
 5. Korean OCR fallback (`mac-ocr`): uses Apple Vision (`ocrmac`) on macOS instead of Chinese-biased RapidOCR defaults.
 6. Vector diagram verdict: confirmed flowcharts (`Figure`) should not be forced into Markdown tables.
 
-### 6. Fast Native Engine, Consistency Verification, OCR & Cache Benchmark
+### 6. Expanded 42-Case Real-World Validation (Fast Engine, Verification, Multi-Format, OCR & Cache)
 
-Measured with [benchmarks/run_four_criteria_eval.py](benchmarks/run_four_criteria_eval.py) ([results JSON](benchmarks/results/four_criteria_results.json)) on the 6 GT PDFs, a 100-page stress PDF, 5 defect/false-positive traps, 4 public real-world PDFs, and 3 prescription images (Apple M5, keyless mode):
+Measured offline on Apple M5 (keyless mode) using [benchmarks/run_expanded_validation.py](benchmarks/run_expanded_validation.py) and [benchmarks/run_four_criteria_eval.py](benchmarks/run_four_criteria_eval.py) — full breakdown in **[benchmarks/results/EXPANDED_VALIDATION.md](benchmarks/results/EXPANDED_VALIDATION.md)** ([JSON](benchmarks/results/expanded_validation_results.json)):
 
-| Suite / Scenario | Before | After | Gain / Result |
-|---|---:|---:|---|
-| 6 GT PDFs (total / median) | `2.052s` / `0.71s` | **`0.097s` / `15.1ms`** | **21.2× faster**, CER/WER `0.0000`, TEDS `1.0000`, Heading F1 `0.7694 -> 0.9333` |
-| 100-page stress PDF | `10.471s` | **`0.302s`** | **34.7× faster** (including Document IR emission) |
-| 5 defect / false-positive traps | `100%` FP | **`0%` FP** | **100% false-positive reduction** via HITL gate |
-| Real PDFs (4 public KR/EN PDFs) | `0.700–0.896` | **`0.904–0.942`** | Multi-page stitching, 2-col order, figure cropping, `--cache` warm hits **73–128× faster** (`3.8–13.7ms`) |
-| 270°-rotated KR/EN printed Rx (`apple-vision` vs `tesseract`) | `4.47s`, `30mg->30078` *(caught by invariant)* | **`0.57s`**, `100%` conf, **0 errors** | **7.8× faster** (`auto_accept`); Tesseract's dosage corruption blocked by `clinical_dosage_invariant_violation` |
-| 2 real handwritten Wikimedia Rx photos | Unhandled crash | **`1.62–1.92s`** | Safely routed to **`human_review` (`priority=high`)**; auto-escalates when VLM/API key is set |
+| Validation Suite | Cases | Speed / Throughput | Accuracy / Quality | HITL / Safety Outcome |
+|---|---:|---|---|---|
+| **Real Public PDFs** (7 domains, 178 pages: KR EIA/Hazard, NOAA, arXiv *Transformer*/*BERT*/*Docling*, IRS 1040, NIST AI RMF & SP 800-218) | 10 | `19.10s` cold · `13.22s` (`13.5 p/s`, 4w) · **`91.9ms` warm `--cache` (207.8×; up to 477.7×)** | Mean score `0.859`, coverage **`97.1%`**, numeric **`94.7%`**, `62` IR tables, `3,292` header-numeric pairs, `20` cropped figures | `5` `auto_accept` / `5` `human_review` (flags IRS 1040 checkbox grid & complex 2-col edge cases) |
+| **Office & Structured Data** (`.docx`, `.xlsx`, `.pptx`, `.odt`, `.csv` cp949, `.html`, `.yaml`, `.xml`) | 8 | **`2.89ms`** mean latency | Mean score **`0.972`**, coverage **`100.0%`** | **`8 / 8` `auto_accept`** (`100%` STP) |
+| **Images & Camera Photos** (6 Wikimedia photos: Rx, receipts, invoices, 1868 ledger + 3 rotated/sum-trap cases) | 9 | Apple Vision **`0.17–2.06s`** (up to **7.8×** faster than Tesseract) | 270°-rotated KR/EN Rx: **`0.63s`**, `100%` conf, **0 errors**; Spanish invoice `100%` conf; 1868 ledger `98.0%` conf | Handwritten/thermal/1902 gothic photos + Tesseract `30mg→30078` & corrupted-sum invoice (`91.3%` conf) blocked as `human_review (high)` |
+| **Adversarial False-Positive & Invariant Traps** | 8 | `< 5ms` per check | Structural, raster blindness, table sum arithmetic, clinical dosage unit, OCR self-comparison traps | **`8 / 8` caught (`0.0%` false-positive rate)** |
+| **External Ground-Truth PDFs** (`independent_metrics.py`) | 6 | **`0.097s`** total (median **`15.1ms`**, **21.2×** faster vs legacy `2.052s`) | CER **`0.0000`**, WER **`0.0000`**, True TEDS **`1.0000`**, Heading F1 **`0.9333`** (`0.7694 → 0.9333`) | `6 / 6` verified |
+| **100-Page Table-Heavy Stress PDF** | 1 | **`0.156s` cold (`640.2 p/s`)** · **`18.15ms` warm `--cache`** | **`270 / 270`** table total-sum arithmetic invariants passed | `auto_accept` |
 
-Reproduce the 4-criteria benchmark with `uv run python benchmarks/run_four_criteria_eval.py`.
+Reproduce with `uv run python benchmarks/run_four_criteria_eval.py` and `uv run python benchmarks/run_expanded_validation.py --mode core`.
 
 ## Quick Example & Multi-Format Output
 

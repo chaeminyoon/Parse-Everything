@@ -223,13 +223,19 @@ def calculate_reading_order_consistency(
     cand_plain = _norm(strip_markdown_decorations(candidate_text))
     if not cand_plain:
         return 0.0
+    cand_delim = _WS_RE.sub(" ", cand_plain.replace(",", " ").replace("\t", " "))
 
     positions: list[int] = []
     for anchor in unique_anchors:
-        # Match full anchor or its first 40 chars (handles line-wrapping merges cleanly)
+        # Match full anchor or its first 24 chars (handles line-wrapping merges cleanly)
         pos = cand_plain.find(anchor)
         if pos == -1 and len(anchor) > 24:
             pos = cand_plain.find(anchor[:24])
+        if pos == -1 and ("," in anchor or "\t" in anchor):
+            anchor_delim = _WS_RE.sub(" ", anchor.replace(",", " ").replace("\t", " ")).strip()
+            pos = cand_delim.find(anchor_delim)
+            if pos == -1 and len(anchor_delim) > 24:
+                pos = cand_delim.find(anchor_delim[:24])
         if pos != -1:
             positions.append(pos)
 

@@ -1,0 +1,852 @@
+{
+  "real_pdfs": {
+    "count": 10,
+    "total_pages": 178,
+    "mean_total_score": 0.8585,
+    "mean_text_coverage": 0.9707,
+    "mean_numeric_retention": 0.9473,
+    "auto_accept_count": 5,
+    "human_review_count": 5,
+    "total_cold_s": 19.097,
+    "total_warm_s": 0.0919,
+    "batch_4w_elapsed_s": 13.224,
+    "batch_4w_pages_per_sec": 13.5,
+    "documents": [
+      {
+        "label": "KR_coastal_hazard_24p",
+        "domain": "KR Hazard Report (HWP->PDF)",
+        "file": "coastal-hazard-report-sample.pdf",
+        "pages": 24,
+        "cold_s": 0.315,
+        "warm_ms": 7.25,
+        "cache_speedup_x": 43.5,
+        "cache_hit": true,
+        "total_score": 0.9174,
+        "text_coverage": 1.0,
+        "numeric_retention": 0.9866,
+        "header_binding": 0.9607,
+        "reading_order": 0.95,
+        "teds_lite": 1.0,
+        "table_sums_checked": 0,
+        "table_sums_passed": 0,
+        "invariants_passed": true,
+        "figures_cropped": 7,
+        "ir_tables": 15,
+        "ir_pairs": 366,
+        "decision": "auto_accept",
+        "confidence": 0.9453,
+        "priority": "none",
+        "reasons": []
+      },
+      {
+        "label": "KR_eia_dredging_plan",
+        "domain": "KR EIA Report",
+        "file": "dredging_plan.pdf",
+        "pages": 1,
+        "cold_s": 0.012,
+        "warm_ms": 2.76,
+        "cache_speedup_x": 4.5,
+        "cache_hit": true,
+        "total_score": 1.0,
+        "text_coverage": 1.0,
+        "numeric_retention": 1.0,
+        "header_binding": 1.0,
+        "reading_order": 1.0,
+        "teds_lite": 1.0,
+        "table_sums_checked": 0,
+        "table_sums_passed": 0,
+        "invariants_passed": true,
+        "figures_cropped": 0,
+        "ir_tables": 1,
+        "ir_pairs": 2,
+        "decision": "auto_accept",
+        "confidence": 1.0,
+        "priority": "none",
+        "reasons": []
+      },
+      {
+        "label": "EN_NOAA_CO_OPS_spec",
+        "domain": "Engineering Spec (Stitched Tables)",
+        "file": "CO-OPS_Measurement_Spec.pdf",
+        "pages": 12,
+        "cold_s": 0.562,
+        "warm_ms": 4.71,
+        "cache_speedup_x": 119.4,
+        "cache_hit": true,
+        "total_score": 0.9072,
+        "text_coverage": 0.9888,
+        "numeric_retention": 0.9301,
+        "header_binding": 1.0,
+        "reading_order": 0.9481,
+        "teds_lite": 0.6908,
+        "table_sums_checked": 0,
+        "table_sums_passed": 0,
+        "invariants_passed": true,
+        "figures_cropped": 0,
+        "ir_tables": 5,
+        "ir_pairs": 298,
+        "decision": "human_review",
+        "confidence": 0.9102,
+        "priority": "medium",
+        "reasons": [
+          "low_table_cell_similarity"
+        ]
+      },
+      {
+        "label": "EN_NOAA_NDBC_guide",
+        "domain": "Technical Guide (TOC + Tables)",
+        "file": "ndbc_web_data_guide.pdf",
+        "pages": 15,
+        "cold_s": 0.424,
+        "warm_ms": 3.63,
+        "cache_speedup_x": 116.9,
+        "cache_hit": true,
+        "total_score": 0.9421,
+        "text_coverage": 0.9756,
+        "numeric_retention": 0.9478,
+        "header_binding": 1.0,
+        "reading_order": 0.8734,
+        "teds_lite": 1.0,
+        "table_sums_checked": 0,
+        "table_sums_passed": 0,
+        "invariants_passed": true,
+        "figures_cropped": 1,
+        "ir_tables": 4,
+        "ir_pairs": 15,
+        "decision": "auto_accept",
+        "confidence": 0.952,
+        "priority": "none",
+        "reasons": []
+      },
+      {
+        "label": "EN_arXiv_Docling_2col",
+        "domain": "arXiv 2-Col ML Paper",
+        "file": "docling_tech_report_2408.09869.pdf",
+        "pages": 9,
+        "cold_s": 0.949,
+        "warm_ms": 13.28,
+        "cache_speedup_x": 71.5,
+        "cache_hit": true,
+        "total_score": 0.9037,
+        "text_coverage": 0.9895,
+        "numeric_retention": 0.9988,
+        "header_binding": 0.8078,
+        "reading_order": 0.6329,
+        "teds_lite": 0.9081,
+        "table_sums_checked": 0,
+        "table_sums_passed": 0,
+        "invariants_passed": true,
+        "figures_cropped": 2,
+        "ir_tables": 4,
+        "ir_pairs": 532,
+        "decision": "human_review",
+        "confidence": 0.8883,
+        "priority": "low",
+        "reasons": [
+          "reading_order_error"
+        ]
+      },
+      {
+        "label": "EN_arXiv_Attention_15p",
+        "domain": "arXiv ML Paper (Math+Tables)",
+        "file": "Attention_1706.03762.pdf",
+        "pages": 15,
+        "cold_s": 0.972,
+        "warm_ms": 6.05,
+        "cache_speedup_x": 160.8,
+        "cache_hit": true,
+        "total_score": 0.9351,
+        "text_coverage": 0.9814,
+        "numeric_retention": 0.9963,
+        "header_binding": 0.9296,
+        "reading_order": 0.9873,
+        "teds_lite": 0.911,
+        "table_sums_checked": 0,
+        "table_sums_passed": 0,
+        "invariants_passed": true,
+        "figures_cropped": 2,
+        "ir_tables": 10,
+        "ir_pairs": 195,
+        "decision": "auto_accept",
+        "confidence": 0.9485,
+        "priority": "none",
+        "reasons": []
+      },
+      {
+        "label": "EN_arXiv_BERT_16p",
+        "domain": "arXiv 2-Col NLP Paper",
+        "file": "BERT_1810.04805.pdf",
+        "pages": 16,
+        "cold_s": 1.197,
+        "warm_ms": 10.38,
+        "cache_speedup_x": 115.2,
+        "cache_hit": true,
+        "total_score": 0.8603,
+        "text_coverage": 0.9477,
+        "numeric_retention": 0.9806,
+        "header_binding": 0.6607,
+        "reading_order": 0.9125,
+        "teds_lite": 0.8817,
+        "table_sums_checked": 0,
+        "table_sums_passed": 0,
+        "invariants_passed": true,
+        "figures_cropped": 0,
+        "ir_tables": 15,
+        "ir_pairs": 158,
+        "decision": "human_review",
+        "confidence": 0.8723,
+        "priority": "medium",
+        "reasons": [
+          "broken_header_numeric_binding"
+        ]
+      },
+      {
+        "label": "EN_IRS_Form_1040",
+        "domain": "US Tax Form (Dense Grid)",
+        "file": "IRS_Form_1040.pdf",
+        "pages": 2,
+        "cold_s": 0.288,
+        "warm_ms": 10.15,
+        "cache_speedup_x": 28.4,
+        "cache_hit": true,
+        "total_score": 0.6075,
+        "text_coverage": 0.885,
+        "numeric_retention": 0.9577,
+        "header_binding": 0.6,
+        "reading_order": 0.8734,
+        "teds_lite": null,
+        "table_sums_checked": 0,
+        "table_sums_passed": 0,
+        "invariants_passed": true,
+        "figures_cropped": 0,
+        "ir_tables": 2,
+        "ir_pairs": 10,
+        "decision": "human_review",
+        "confidence": 0.7201,
+        "priority": "high",
+        "reasons": [
+          "quality_gate_failed",
+          "broken_header_numeric_binding"
+        ]
+      },
+      {
+        "label": "EN_NIST_AI_RMF_48p",
+        "domain": "NIST AI Standard (48p)",
+        "file": "NIST_AI_RMF_100_1.pdf",
+        "pages": 48,
+        "cold_s": 2.017,
+        "warm_ms": 7.84,
+        "cache_speedup_x": 257.3,
+        "cache_hit": true,
+        "total_score": 0.7687,
+        "text_coverage": 0.9554,
+        "numeric_retention": 0.7284,
+        "header_binding": 1.0,
+        "reading_order": 0.9875,
+        "teds_lite": null,
+        "table_sums_checked": 0,
+        "table_sums_passed": 0,
+        "invariants_passed": true,
+        "figures_cropped": 8,
+        "ir_tables": 0,
+        "ir_pairs": 0,
+        "decision": "human_review",
+        "confidence": 0.8408,
+        "priority": "medium",
+        "reasons": [
+          "low_numeric_retention"
+        ]
+      },
+      {
+        "label": "EN_NIST_SP800_218_SSDF",
+        "domain": "NIST Cybersecurity Spec (47p)",
+        "file": "NIST_SP_800_218_SSDF.pdf",
+        "pages": 36,
+        "cold_s": 12.359,
+        "warm_ms": 25.87,
+        "cache_speedup_x": 477.7,
+        "cache_hit": true,
+        "total_score": 0.7435,
+        "text_coverage": 0.984,
+        "numeric_retention": 0.9472,
+        "header_binding": 1.0,
+        "reading_order": 0.925,
+        "teds_lite": 0.8284,
+        "table_sums_checked": 0,
+        "table_sums_passed": 0,
+        "invariants_passed": true,
+        "figures_cropped": 0,
+        "ir_tables": 6,
+        "ir_pairs": 1716,
+        "decision": "auto_accept",
+        "confidence": 0.832,
+        "priority": "none",
+        "reasons": []
+      }
+    ]
+  },
+  "multiformat": {
+    "count": 8,
+    "auto_accept_count": 8,
+    "mean_total_score": 0.9724,
+    "mean_elapsed_ms": 2.89,
+    "documents": [
+      {
+        "format": "DOCX",
+        "file": "eia_summary.docx",
+        "elapsed_ms": 3.6,
+        "total_score": 1.0,
+        "text_coverage": 1.0,
+        "decision": "auto_accept",
+        "confidence": 1.0,
+        "reasons": []
+      },
+      {
+        "format": "XLSX",
+        "file": "cost_estimate.xlsx",
+        "elapsed_ms": 3.27,
+        "total_score": 1.0,
+        "text_coverage": 1.0,
+        "decision": "auto_accept",
+        "confidence": 1.0,
+        "reasons": []
+      },
+      {
+        "format": "PPTX",
+        "file": "kpi_review.pptx",
+        "elapsed_ms": 2.41,
+        "total_score": 1.0,
+        "text_coverage": 1.0,
+        "decision": "auto_accept",
+        "confidence": 1.0,
+        "reasons": []
+      },
+      {
+        "format": "ODT",
+        "file": "minutes.odt",
+        "elapsed_ms": 2.53,
+        "total_score": 1.0,
+        "text_coverage": 1.0,
+        "decision": "auto_accept",
+        "confidence": 1.0,
+        "reasons": []
+      },
+      {
+        "format": "CSV (cp949)",
+        "file": "kmst_stats.csv",
+        "elapsed_ms": 2.92,
+        "total_score": 1.0,
+        "text_coverage": 1.0,
+        "decision": "auto_accept",
+        "confidence": 1.0,
+        "reasons": []
+      },
+      {
+        "format": "HTML",
+        "file": "notice.html",
+        "elapsed_ms": 2.89,
+        "total_score": 1.0,
+        "text_coverage": 1.0,
+        "decision": "auto_accept",
+        "confidence": 1.0,
+        "reasons": []
+      },
+      {
+        "format": "YAML",
+        "file": "pipeline.yaml",
+        "elapsed_ms": 3.19,
+        "total_score": 0.8689,
+        "text_coverage": 1.0,
+        "decision": "auto_accept",
+        "confidence": 0.9279,
+        "reasons": []
+      },
+      {
+        "format": "XML",
+        "file": "stations.xml",
+        "elapsed_ms": 2.34,
+        "total_score": 0.9101,
+        "text_coverage": 1.0,
+        "decision": "auto_accept",
+        "confidence": 0.9506,
+        "reasons": []
+      }
+    ]
+  },
+  "images_tesseract": {
+    "provider": "tesseract",
+    "count": 9,
+    "images": [
+      {
+        "label": "Real Rx Photo 1 (Crumpled Form + Handwriting)",
+        "kind": "real_photo",
+        "file": "Drug_Prescription_form.jpg",
+        "provider": "tesseract",
+        "elapsed_s": 4.94,
+        "rotation_deg": 0,
+        "word_count": 79,
+        "mean_conf": 0.5403,
+        "low_conf_ratio": 0.5316,
+        "invariants_passed": true,
+        "invariant_violations": [],
+        "decision": "human_review",
+        "confidence": 0.4824,
+        "priority": "high",
+        "reasons": [
+          "low_ocr_confidence"
+        ],
+        "preview": "investing in ourfuure SS ea i. FEDERAL MINISTRY OF HEALTH £5500 600 NATIONAL MALARIA CONTROL PROGRAM HEAITH FACILITY MALARIA PRESCRIPTION FO"
+      },
+      {
+        "label": "Real Rx Photo 2 (Rotated + Doctor Cursive)",
+        "kind": "real_photo",
+        "file": "Drug_prescription_paper.jpg",
+        "provider": "tesseract",
+        "elapsed_s": 3.37,
+        "rotation_deg": 0,
+        "word_count": 83,
+        "mean_conf": 0.7384,
+        "low_conf_ratio": 0.3012,
+        "invariants_passed": true,
+        "invariant_violations": [],
+        "decision": "human_review",
+        "confidence": 0.7381,
+        "priority": "high",
+        "reasons": [
+          "low_ocr_confidence"
+        ],
+        "preview": "| J 27B, Isaac John Street, G.R.A Ikeja, P.O. Box 2680, Yaba Lagos. [EYE FOUNDATION HOSPTIAL Tel: +234 1 454 0792, 454 0793, 0818 200 9943, "
+      },
+      {
+        "label": "Real Wikimedia Receipt 1",
+        "kind": "real_photo",
+        "file": "wiki_receipt_1.jpg",
+        "provider": "tesseract",
+        "elapsed_s": 2.09,
+        "rotation_deg": 0,
+        "word_count": 39,
+        "mean_conf": 0.4191,
+        "low_conf_ratio": 0.641,
+        "invariants_passed": true,
+        "invariant_violations": [],
+        "decision": "human_review",
+        "confidence": 0.3338,
+        "priority": "high",
+        "reasons": [
+          "low_ocr_confidence"
+        ],
+        "preview": ", sAUA House CAFE B13 yiIeTORiA AVE 2 DEVONPORT ™ aan TERMINAL pee nace TINE TRAN 196° sees caro ates PURCHASE n2t 3.50 yoTAL n2e 3°00 ; acc"
+      },
+      {
+        "label": "Real Wikimedia Historical Ledger Table",
+        "kind": "real_photo",
+        "file": "wiki_receipt_2.jpg",
+        "provider": "tesseract",
+        "elapsed_s": 3.2,
+        "rotation_deg": 0,
+        "word_count": 457,
+        "mean_conf": 0.3081,
+        "low_conf_ratio": 0.86,
+        "invariants_passed": true,
+        "invariant_violations": [],
+        "decision": "human_review",
+        "confidence": 0.1681,
+        "priority": "high",
+        "reasons": [
+          "low_ocr_confidence"
+        ],
+        "preview": "WY ayy yayRyE Dp | - Pee Sa eas icateass =) See he oe hoo ast Go BSSSSSSBSBRBRB eS fT Snudttdt¢t¢teg¢ttoe wed SD fey COP PSP Pe pp ee mere H"
+      },
+      {
+        "label": "Real Wikimedia Invoice Letterhead (1902)",
+        "kind": "real_photo",
+        "file": "wiki_invoice_1.jpg",
+        "provider": "tesseract",
+        "elapsed_s": 1.0,
+        "rotation_deg": 0,
+        "word_count": 17,
+        "mean_conf": 0.4378,
+        "low_conf_ratio": 0.8235,
+        "invariants_passed": true,
+        "invariant_violations": [],
+        "decision": "human_review",
+        "confidence": 0.3069,
+        "priority": "high",
+        "reasons": [
+          "low_ocr_confidence"
+        ],
+        "preview": "Paisseiey Pudorlf’e Neuhaus  ‘SEX: 00400 @ 2  ^ > 294 = ~ is  ~ Uru be 2"
+      },
+      {
+        "label": "Real Wikimedia Spanish Invoice (Facturas)",
+        "kind": "real_photo",
+        "file": "wiki_invoice_2.jpg",
+        "provider": "tesseract",
+        "elapsed_s": 1.52,
+        "rotation_deg": 0,
+        "word_count": 61,
+        "mean_conf": 0.8441,
+        "low_conf_ratio": 0.1639,
+        "invariants_passed": true,
+        "invariant_violations": [],
+        "decision": "auto_accept",
+        "confidence": 0.8441,
+        "priority": "none",
+        "reasons": [],
+        "preview": "Listado de facturas  Namero Fecha From date To date Importe neto Importe total INVO1-17-0000269 31/07/2017 01/07/2017 31/07/2017 642,94 € 77"
+      },
+      {
+        "label": "Printed KR/EN Rx (270° Rotated)",
+        "kind": "synthetic_clean",
+        "file": "printed_kr_en_rx_rotated.png",
+        "provider": "tesseract",
+        "elapsed_s": 3.64,
+        "rotation_deg": 90,
+        "word_count": 146,
+        "mean_conf": 0.9052,
+        "low_conf_ratio": 0.0342,
+        "invariants_passed": false,
+        "invariant_violations": [
+          "corrupted_dosage_unit",
+          "garbled_regimen_token"
+        ],
+        "decision": "human_review",
+        "confidence": 0.7052,
+        "priority": "high",
+        "reasons": [
+          "clinical_dosage_invariant_violation"
+        ],
+        "preview": "처방전 (MEDICAL PRESCRIPTION) 발 행 기관: 서 울 중 앙 내 과 의원 (Seoul Central Clinic) 교 부 일자: 2026-05-12 | 환 자 성명: SAS (Hong Gil Dong) 질 병 분 류 기호: 103.9 "
+      },
+      {
+        "label": "Printed KR/EN Invoice (Valid Sum)",
+        "kind": "synthetic_clean",
+        "file": "kr_invoice_valid.png",
+        "provider": "tesseract",
+        "elapsed_s": 0.62,
+        "rotation_deg": 0,
+        "word_count": 46,
+        "mean_conf": 0.9154,
+        "low_conf_ratio": 0.0,
+        "invariants_passed": true,
+        "invariant_violations": [],
+        "decision": "auto_accept",
+        "confidence": 0.9154,
+        "priority": "none",
+        "reasons": [],
+        "preview": "세 금 계산서 요약 (INVOICE) 발행일: 2026-06-01 | 공급자: 한 빛 데 이 터 (주) 품목 (610) | 수량 | 금액 (KRW) 서버 호스팅 | 1 | 100,000 문서 파싱 라이선스 | 2 | 200,000 기술 지원 | 1 |"
+      },
+      {
+        "label": "Printed KR/EN Invoice (Corrupted Sum Trap)",
+        "kind": "synthetic_trap",
+        "file": "kr_invoice_corrupted_sum.png",
+        "provider": "tesseract",
+        "elapsed_s": 0.61,
+        "rotation_deg": 0,
+        "word_count": 46,
+        "mean_conf": 0.9125,
+        "low_conf_ratio": 0.0,
+        "invariants_passed": false,
+        "invariant_violations": [
+          "table_sum_mismatch"
+        ],
+        "decision": "human_review",
+        "confidence": 0.7125,
+        "priority": "high",
+        "reasons": [
+          "table_arithmetic_invariant_violation"
+        ],
+        "preview": "세 금 계산서 요약 (INVOICE) 발행일: 2026-06-01 | 공급자: 한 빛 데 이 터 (주) 품목 (610) | 수량 | 금액 (KRW) 서버 호스팅 | 1 | 100,000 문서 파싱 라이선스 | 2 | 200,000 기술 지원 | 1 |"
+      }
+    ]
+  },
+  "adversarial_traps": {
+    "total_traps": 8,
+    "caught": 8,
+    "false_positive_rate": 0.0,
+    "traps": [
+      {
+        "trap": "1_raster_blindness_trap",
+        "expected_reason": "high_raster_image_content",
+        "decision": "human_review",
+        "priority": "high",
+        "confidence": 0.7225,
+        "reasons": [
+          "high_raster_image_content"
+        ],
+        "caught": true
+      },
+      {
+        "trap": "2_broken_header_numeric_binding",
+        "expected_reason": "broken_header_numeric_binding",
+        "decision": "human_review",
+        "priority": "medium",
+        "confidence": 0.86,
+        "reasons": [
+          "broken_header_numeric_binding"
+        ],
+        "caught": true
+      },
+      {
+        "trap": "3_scrambled_reading_order",
+        "expected_reason": "reading_order_error",
+        "decision": "human_review",
+        "priority": "low",
+        "confidence": 0.8771,
+        "reasons": [
+          "reading_order_error"
+        ],
+        "caught": true
+      },
+      {
+        "trap": "4_truncated_numeric_drop",
+        "expected_reason": "low_numeric_retention",
+        "decision": "human_review",
+        "priority": "high",
+        "confidence": 0.855,
+        "reasons": [
+          "low_numeric_retention",
+          "empty_or_truncated_output"
+        ],
+        "caught": true
+      },
+      {
+        "trap": "5_inconsistent_table_columns",
+        "expected_reason": "inconsistent_table_columns",
+        "decision": "human_review",
+        "priority": "medium",
+        "confidence": 0.9163,
+        "reasons": [
+          "inconsistent_table_columns"
+        ],
+        "caught": true
+      },
+      {
+        "trap": "6_table_sum_arithmetic_mismatch",
+        "expected_reason": "table_arithmetic_invariant_violation",
+        "decision": "human_review",
+        "priority": "high",
+        "confidence": 0.8,
+        "reasons": [
+          "table_arithmetic_invariant_violation"
+        ],
+        "caught": true
+      },
+      {
+        "trap": "7_clinical_dosage_unit_corruption_high_conf",
+        "expected_reason": "clinical_dosage_invariant_violation",
+        "decision": "human_review",
+        "priority": "high",
+        "confidence": 0.71,
+        "reasons": [
+          "clinical_dosage_invariant_violation"
+        ],
+        "caught": true
+      },
+      {
+        "trap": "8_ocr_self_comparison_low_conf_trap",
+        "expected_reason": "low_ocr_confidence",
+        "decision": "human_review",
+        "priority": "high",
+        "confidence": 0.4825,
+        "reasons": [
+          "low_ocr_confidence"
+        ],
+        "caught": true
+      }
+    ]
+  },
+  "stress_100p": {
+    "pages": 100,
+    "cold_s": 0.156,
+    "cold_pages_per_sec": 640.2,
+    "warm_cache_ms": 18.15,
+    "cache_speedup_x": 8.6,
+    "total_score": 0.7707,
+    "table_sums_checked": 270,
+    "table_sums_passed": 270,
+    "invariants_passed": true,
+    "decision": "auto_accept",
+    "cache_hit": true
+  },
+  "images_apple_vision": {
+    "provider": "apple-vision",
+    "count": 9,
+    "images": [
+      {
+        "label": "Real Rx Photo 1 (Crumpled Form + Handwriting)",
+        "kind": "real_photo",
+        "file": "Drug_Prescription_form.jpg",
+        "provider": "apple-vision",
+        "elapsed_s": 2.06,
+        "rotation_deg": 0,
+        "word_count": 74,
+        "mean_conf": 0.8514,
+        "low_conf_ratio": 0.2857,
+        "invariants_passed": true,
+        "invariant_violations": [],
+        "decision": "human_review",
+        "confidence": 0.8514,
+        "priority": "high",
+        "reasons": [
+          "low_ocr_confidence"
+        ],
+        "preview": "OOWOM S investing in our future FEDERAL MINISTRY OF HEALTH AS766.0600 NATIONAL MALARIA CONTROL PROGRAM HEALTH FACILITY MALARIA PRESCRIPTION "
+      },
+      {
+        "label": "Real Rx Photo 2 (Rotated + Doctor Cursive)",
+        "kind": "real_photo",
+        "file": "Drug_prescription_paper.jpg",
+        "provider": "apple-vision",
+        "elapsed_s": 1.8,
+        "rotation_deg": 0,
+        "word_count": 65,
+        "mean_conf": 0.8421,
+        "low_conf_ratio": 0.3158,
+        "invariants_passed": true,
+        "invariant_violations": [],
+        "decision": "human_review",
+        "confidence": 0.8381,
+        "priority": "high",
+        "reasons": [
+          "low_ocr_confidence"
+        ],
+        "preview": "EVE FOUNDATON KOSPTAL EYE FOUNDATION HOSPITAL 27B, Isaac John Street, G.R.A Ikeja, P.O. Box 2680, Yaba Lagos. Tel: +234 1 454 0792, 454 0793"
+      },
+      {
+        "label": "Real Wikimedia Receipt 1",
+        "kind": "real_photo",
+        "file": "wiki_receipt_1.jpg",
+        "provider": "apple-vision",
+        "elapsed_s": 0.38,
+        "rotation_deg": 0,
+        "word_count": 31,
+        "mean_conf": 0.8458,
+        "low_conf_ratio": 0.2917,
+        "invariants_passed": true,
+        "invariant_violations": [],
+        "decision": "human_review",
+        "confidence": 0.8458,
+        "priority": "high",
+        "reasons": [
+          "low_ocr_confidence"
+        ],
+        "preview": "JAUA HOUSE CAFE 8/13 UICTORIA AUE DEUONPORT *------EFTPOS---- TERMINAL 7649530 TIME 11HOU 11:11 TRAM 013227 SAVINE CARD •... 7335 PURCHASE 3"
+      },
+      {
+        "label": "Real Wikimedia Historical Ledger Table",
+        "kind": "real_photo",
+        "file": "wiki_receipt_2.jpg",
+        "provider": "apple-vision",
+        "elapsed_s": 1.8,
+        "rotation_deg": 0,
+        "word_count": 178,
+        "mean_conf": 0.9797,
+        "low_conf_ratio": 0.0405,
+        "invariants_passed": true,
+        "invariant_violations": [],
+        "decision": "auto_accept",
+        "confidence": 0.974,
+        "priority": "none",
+        "reasons": [],
+        "preview": "ANNUAL RECEIRIS Collectaaing Jears SOURCES FROM SCHOOL REVENUE Dec. 31, 1868. Dec. 31, 1869. Amount of school tax collected at 5 cents... Am"
+      },
+      {
+        "label": "Real Wikimedia Invoice Letterhead (1902)",
+        "kind": "real_photo",
+        "file": "wiki_invoice_1.jpg",
+        "provider": "apple-vision",
+        "elapsed_s": 0.17,
+        "rotation_deg": 0,
+        "word_count": 3,
+        "mean_conf": 0.5,
+        "low_conf_ratio": 1.0,
+        "invariants_passed": true,
+        "invariant_violations": [],
+        "decision": "human_review",
+        "confidence": 0.35,
+        "priority": "high",
+        "reasons": [
+          "low_ocr_confidence"
+        ],
+        "preview": "ARBBRIEI fuloyfeenbaus 《N"
+      },
+      {
+        "label": "Real Wikimedia Spanish Invoice (Facturas)",
+        "kind": "real_photo",
+        "file": "wiki_invoice_2.jpg",
+        "provider": "apple-vision",
+        "elapsed_s": 0.51,
+        "rotation_deg": 0,
+        "word_count": 52,
+        "mean_conf": 1.0,
+        "low_conf_ratio": 0.0,
+        "invariants_passed": true,
+        "invariant_violations": [],
+        "decision": "auto_accept",
+        "confidence": 0.9552,
+        "priority": "none",
+        "reasons": [],
+        "preview": "Listado de facturas Numero INV01-17-0000269 INV01-17-0000219 INV01-17-0000175 INV01-17-0000171 INV01-17-0000134 INV01-17-0000103 Fecha 31/07"
+      },
+      {
+        "label": "Printed KR/EN Rx (270° Rotated)",
+        "kind": "synthetic_clean",
+        "file": "printed_kr_en_rx_rotated.png",
+        "provider": "apple-vision",
+        "elapsed_s": 0.63,
+        "rotation_deg": 0,
+        "word_count": 82,
+        "mean_conf": 1.0,
+        "low_conf_ratio": 0.0,
+        "invariants_passed": true,
+        "invariant_violations": [],
+        "decision": "auto_accept",
+        "confidence": 0.9898,
+        "priority": "none",
+        "reasons": [],
+        "preview": "처방전 (MEDICAL PRESCRIPTION) 발행기관: 서울중앙내과의원 (Seoul Central Clinic) 교부일자: 2026-05-12 1 환자성명: 홍길동 (Hong Gil Dong) 질병분류기호: J03.9 (Acute Tonsillit"
+      },
+      {
+        "label": "Printed KR/EN Invoice (Valid Sum)",
+        "kind": "synthetic_clean",
+        "file": "kr_invoice_valid.png",
+        "provider": "apple-vision",
+        "elapsed_s": 0.3,
+        "rotation_deg": 0,
+        "word_count": 36,
+        "mean_conf": 0.8462,
+        "low_conf_ratio": 0.3077,
+        "invariants_passed": true,
+        "invariant_violations": [],
+        "decision": "human_review",
+        "confidence": 0.8443,
+        "priority": "high",
+        "reasons": [
+          "low_ocr_confidence"
+        ],
+        "preview": "세금계산서 요약 (INVOICE) 발행일: 2026-06-01 | 공급자: 한빛데이터(주) 품목 (Item) | 수량 | 금액 (KRW) 서버 호스팅 | 1| 100,000 문서 파싱 라이선스 | 2 | 200,000 기술 지원 1 1 300,000 "
+      },
+      {
+        "label": "Printed KR/EN Invoice (Corrupted Sum Trap)",
+        "kind": "synthetic_trap",
+        "file": "kr_invoice_corrupted_sum.png",
+        "provider": "apple-vision",
+        "elapsed_s": 0.28,
+        "rotation_deg": 0,
+        "word_count": 36,
+        "mean_conf": 0.8462,
+        "low_conf_ratio": 0.3077,
+        "invariants_passed": true,
+        "invariant_violations": [],
+        "decision": "human_review",
+        "confidence": 0.8443,
+        "priority": "high",
+        "reasons": [
+          "low_ocr_confidence"
+        ],
+        "preview": "세금계산서 요약 (INVOICE) 발행일: 2026-06-01 | 공급자: 한빛데이터(주) 품목 (Item) | 수량 | 금액 (KRW) 서버 호스팅 | 1| 100,000 문서 파싱 라이선스 | 2 | 200,000 기술 지원 1 1 300,000 "
+      }
+    ]
+  }
+}

@@ -97,7 +97,7 @@ graph TB
 | 검증 및 IR | `verification.py`, `invariants.py`, `document_ir.py`, `cache.py` | 13개 일관성·불변식 검증, HITL 게이트, bbox 근거 IR, SHA-256 캐시 |
 | OCR | `auto` (`apple-vision` / `tesseract` / `surya` / `vlm`) | 0/90/180/270° 자동 회전, 단어 신뢰도 집계, 저신뢰 VLM 에스컬레이션 |
 | 트레이싱 | LangSmith | 문서 원문 없이 노드 입출력 구조화 요약만 기록 |
-| 테스트 | `pytest` (326개), `uv`, GitHub Actions | API 키 없이 오프라인 실행 |
+| 테스트 | `pytest` (328개), `uv`, GitHub Actions | API 키 없이 오프라인 실행 |
 
 ## 벤치마크
 
@@ -168,20 +168,20 @@ graph TB
 5. 한국어 그림표 OCR (`mac-ocr`): macOS 환경에서 Apple Vision(`ocrmac`) 백엔드로 깨짐 해소.
 6. 벡터 다이어그램 판정: 흐름도(`Figure`)는 표로 강제 변환하지 않도록 종결.
 
-### 6. 고속 네이티브 엔진 · 일관성 검증 · 다중 OCR · 캐시 벤치마크
+### 6. 확장 실문서 42종 종합 검증 (고속 엔진 · 불변식 · 다중 포맷 · OCR · 캐시)
 
-[benchmarks/run_four_criteria_eval.py](benchmarks/run_four_criteria_eval.py)([결과 JSON](benchmarks/results/four_criteria_results.json)) 기준으로 GT PDF 6종, 100페이지 스트레스 PDF, 오탐 함정 5종, 공개 실문서 PDF 4종, 처방전 이미지 3종을 Apple M5 키리스 환경에서 실측한 결과입니다.
+Apple M5 키리스 환경에서 [benchmarks/run_expanded_validation.py](benchmarks/run_expanded_validation.py)와 [benchmarks/run_four_criteria_eval.py](benchmarks/run_four_criteria_eval.py)로 측정한 결과입니다. 전체 문서별 상세 표는 **[benchmarks/results/EXPANDED_VALIDATION.md](benchmarks/results/EXPANDED_VALIDATION.md)**([JSON](benchmarks/results/expanded_validation_results.json))에서 확인할 수 있습니다.
 
-| 평가 스위트 / 시나리오 | 개선 전 | 개선 후 | 개선 폭 / 결과 |
-|---|---:|---:|---|
-| GT PDF 6종 (합계 / 중앙값) | `2.052s` / `0.71s` | **`0.097s` / `15.1ms`** | **21.2배 가속**, CER/WER `0.0000`, TEDS `1.0000`, Heading F1 `0.7694 -> 0.9333` |
-| 100페이지 스트레스 PDF | `10.471s` | **`0.302s`** | **34.7배 가속** (Document IR 생성 포함) |
-| 결함 / 오탐 함정 5종 | 오탐 `100%` | **오탐 `0%`** | HITL 게이트로 **오탐 100% 차단** |
-| 실제 공개 PDF 4종 (한/영) | `0.700~0.896` | **`0.904~0.942`** | 다중페이지 표 병합, 2단 순서, 그림 크롭, `--cache` 재실행 **73~128배 가속** (`3.8~13.7ms`) |
-| 270° 회전 한·영 인쇄 처방전 (`apple-vision` vs `tesseract`) | `4.47s`, `30mg->30078` *(불변식 적발)* | **`0.57s`**, 신뢰도 `100%`, **오타 0개** | **7.8배 가속** (`auto_accept`); Tesseract 용량 오인식은 `clinical_dosage_invariant_violation`으로 차단 |
-| 실제 손글씨 처방전 사진 2종 (Wikimedia) | 미지원 오류 | **`1.62~1.92s`** | 저신뢰 감지 후 **`human_review` (`priority=high`)** 안전 격리 (VLM/API 키 설정 시 자동 에스컬레이션) |
+| 검증 스위트 | 케이스 수 | 속도 / 처리량 | 정확도 / 품질 지표 | HITL / 안전성 판정 |
+|---|---:|---|---|---|
+| **실제 공개 PDF** (7개 도메인 178p: 한국 EIA/재해, NOAA, arXiv *Transformer*/*BERT*/*Docling*, 미국 IRS 1040, NIST AI RMF·SP 800-218) | 10 | 콜드 `19.10s` · 4워커 `13.22s` (`13.5 p/s`) · **`--cache` `91.9ms` (207.8배, 최대 477.7배↑)** | 평균 점수 `0.859`, 커버리지 **`97.1%`**, 수치 보존 **`94.7%`**, IR 표 `62개`, 헤더-수치 쌍 `3,292개`, 그림 크롭 `20개` | `5건 auto_accept` / `5건 human_review` (IRS 1040 체크박스 양식 등 정확히 격리) |
+| **오피스 & 구조화 포맷** (`.docx`, `.xlsx`, `.pptx`, `.odt`, `.csv` cp949, `.html`, `.yaml`, `.xml`) | 8 | 평균 **`2.89ms`** | 평균 점수 **`0.972`**, 커버리지 **`100.0%`** | **`8 / 8` `auto_accept`** (자동처리율 `100%`) |
+| **이미지 & 실제 카메라 사진** (Wikimedia 실제 사진 6종: 처방전·영수증·송장·1868 원장 + 회전/합계 함정 3종) | 9 | Apple Vision **`0.17~2.06s`** (Tesseract 대비 최대 **7.8배↑**) | 270° 회전 한·영 처방전 **`0.63s`**, 신뢰도 `100%`, **오타 0개**; 스페인 송장 `100%`, 1868 원장 `98.0%` | 손글씨·도트영수증·고딕체 및 Tesseract `30mg→30078`·합계 오류 송장(`91.3%` 신뢰도) 전부 `human_review (high)` 차단 |
+| **적대적 오탐 & 불변식 함정** | 8 | 체크당 `< 5ms` | 래스터 맹점, 헤더 바인딩, 읽기 순서, 표 합계 검산, 처방전 용량 단위, OCR 자기비교 함정 | **`8 / 8` 적발 (오탐률 `0.0%`)** |
+| **외부 Ground-Truth PDF** (`independent_metrics.py`) | 6 | 합계 **`0.097s`** (중앙값 **`15.1ms`**, 기존 `2.052s` 대비 **21.2배↑**) | CER **`0.0000`**, WER **`0.0000`**, 정식 TEDS **`1.0000`**, Heading F1 **`0.9333`** (`0.7694 → 0.9333`) | `6 / 6` 검증 통과 |
+| **100페이지 표 밀집 스트레스 PDF** | 1 | **콜드 `0.156s` (`640.2 p/s`)** · **`--cache` `18.15ms`** | 표 합계 산술 불변식 **`270 / 270`** 전수 검산 통과 | `auto_accept` |
 
-4대 기준 벤치마크 재현: `uv run python benchmarks/run_four_criteria_eval.py`
+재현: `uv run python benchmarks/run_four_criteria_eval.py` 및 `uv run python benchmarks/run_expanded_validation.py --mode core`
 
 ## 빠른 예시 및 포맷 지원
 
