@@ -5,6 +5,11 @@ from difflib import SequenceMatcher
 import re
 from typing import Any
 
+try:
+    from rapidfuzz import fuzz as _rapidfuzz_fuzz  # type: ignore[import-not-found]
+except ImportError:
+    _rapidfuzz_fuzz = None
+
 from parsing_agent.config import WorkflowConfig, WorkflowWeights
 from parsing_agent.filetype import is_pdf_source as _is_pdf_source
 from parsing_agent.format_parsers import STRUCTURED_SUFFIX_PARSERS
@@ -139,6 +144,10 @@ def calculate_normalized_similarity(source_text: str, candidate_text: str) -> fl
     공백과 대소문자를 정리한 뒤 `SequenceMatcher`로 비교한다. 단순 토큰
     보존율보다 더 엄격해서, 문장 순서 변경이나 큰 폭의 재작성도 점수에
     반영된다.
+
+    대형 문서(`> _CONTENT_SEQUENCE_LIMIT`)에서는 순수 파이썬 `SequenceMatcher`의
+    O(N^2) 붕괴와 autojunk 오차를 피하기 위해 토큰 멀티셋 F1과 균등 분할
+    청크 정렬 점수를 결합해 O(N)으로 계산한다.
     """
     normalized_source = _normalize_text(source_text)
     normalized_candidate = _normalize_text(candidate_text)
@@ -146,7 +155,43 @@ def calculate_normalized_similarity(source_text: str, candidate_text: str) -> fl
         return 1.0
     if not normalized_source or not normalized_candidate:
         return 0.0
-    return SequenceMatcher(None, normalized_source, normalized_candidate).ratio()
+    if normalized_source == normalized_candidate:
+        return 1.0
+    if _rapidfuzz_fuzz is not None and max(len(normalized_source), len(normalized_candidate)) <= _CONTENT_SEQUENCE_LIMIT:
+        return _clamp(_rapidfuzz_fuzz.ratio(normalized_source, normalized_candidate) / 100.0)
+    if max(len(normalized_source), len(normalized_candidate)) > _CONTENT_SEQUENCE_LIMIT:
+        source_tokens = Counter(_WORD_RE.findall(normalized_source))
+        candidate_tokens = Counter(_WORD_RE.findall(normalized_candidate))
+        intersection = sum((source_tokens & candidate_tokens).values())
+        total = sum(source_tokens.values()) + sum(candidate_tokens.values())
+        token_f1 = (2 * intersection / total) if total else 1.0
+        # Also sample 6 evenly spaced windows (1,500 chars each) so reading-order
+        # distortion is still reflected without O(N^2) whole-document matching.
+        num_windows = 6
+        window_size = 1_500
+        window_scores: list[float] = []
+        src_max = max(0, len(normalized_source) - window_size)
+        cand_max = max(0, len(normalized_candidate) - window_size)
+        for idx in range(num_windows):
+            frac = idx / max(1, num_windows - 1)
+            s_start = int(round(frac * src_max))
+            c_start = int(round(frac * cand_max))
+            s_words = normalized_source[s_start : s_start + window_size].split()
+            c_words = normalized_candidate[c_start : c_start + window_size].split()
+            if s_words and c_words:
+                window_scores.append(SequenceMatcher(None, s_words, c_words, autojunk=False).ratio())
+            else:
+                window_scores.append(1.0 if not s_words and not c_words else 0.0)
+        order_score = sum(window_scores) / len(window_scores)
+        return _clamp(0.65 * token_f1 + 0.35 * order_score)
+    if max(len(normalized_source), len(normalized_candidate)) > 4_000:
+        # Word-level alignment avoids char-level O(N^2) cost and autojunk collapse.
+        src_words = _WORD_RE.findall(normalized_source)
+        cand_words = _WORD_RE.findall(normalized_candidate)
+        if not src_words or not cand_words:
+            return 0.0
+        return SequenceMatcher(None, src_words, cand_words, autojunk=False).ratio()
+    return SequenceMatcher(None, normalized_source, normalized_candidate, autojunk=False).ratio()
 
 
 def _line_kind(line: str) -> str | None:
@@ -393,6 +438,10 @@ def calculate_content_similarity(source_text: str, candidate_text: str) -> float
         return 1.0
     if not normalized_source or not normalized_candidate:
         return 0.0
+    if normalized_source == normalized_candidate:
+        return 1.0
+    if _rapidfuzz_fuzz is not None and max(len(normalized_source), len(normalized_candidate)) <= _CONTENT_SEQUENCE_LIMIT:
+        return _clamp(_rapidfuzz_fuzz.ratio(normalized_source, normalized_candidate) / 100.0)
     if max(len(normalized_source), len(normalized_candidate)) > _CONTENT_SEQUENCE_LIMIT:
         source_tokens = Counter(normalized_source.split())
         candidate_tokens = Counter(normalized_candidate.split())
@@ -773,18 +822,43 @@ def _calculate_pdf_unlabeled_table_preservation(source_text: str, candidate_text
     if not candidate_tables:
         return count_score / 2
 
+    # Pre-tokenize candidate tables once instead of re-running regexes O(S * C) times.
+    cand_features = [
+        (
+            _extract_table_tokens("\n".join(table_lines)),
+            _extract_table_numbers("\n".join(table_lines)),
+            len(table_lines),
+        )
+        for table_lines in candidate_tables
+    ]
+
     used_table_indexes: set[int] = set()
     matched_score = 0.0
     for source_block in source_blocks:
+        src_tokens = _extract_table_tokens(source_block)
+        src_numbers = _extract_table_numbers(source_block)
         best_index: int | None = None
         best_score = 0.0
-        for index, table_lines in enumerate(candidate_tables):
+        for index, (cand_tokens, cand_numbers, line_count) in enumerate(cand_features):
             if index in used_table_indexes:
                 continue
-            score = _score_unlabeled_markdown_table_match(source_block, table_lines)
+            if not src_tokens and not src_numbers:
+                score = 1.0 if line_count >= 2 else 0.0
+            else:
+                comp_sum = 0.0
+                comp_cnt = 0
+                if src_tokens:
+                    comp_sum += len(src_tokens & cand_tokens) / len(src_tokens)
+                    comp_cnt += 1
+                if src_numbers:
+                    comp_sum += len(src_numbers & cand_numbers) / len(src_numbers)
+                    comp_cnt += 1
+                score = comp_sum / comp_cnt
             if score > best_score:
                 best_score = score
                 best_index = index
+                if best_score >= 0.999:
+                    break
         if best_index is not None and best_score > 0:
             used_table_indexes.add(best_index)
         matched_score += best_score

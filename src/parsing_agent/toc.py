@@ -23,6 +23,12 @@ _PAGE_MARKER_RE = re.compile(r"^<!-- page (\d+) -->$")
 def read_pdf_toc(path: Path | str) -> list[tuple[int, str, int]]:
     """(level, title, page) 목록. 북마크가 없거나 파일이 깨졌으면 빈 목록."""
     try:
+        from parsing_agent.pdf_context import get_pdf_context
+
+        return list(get_pdf_context(path).toc)
+    except (OSError, RuntimeError, ValueError):
+        pass
+    try:
         with fitz.open(path) as document:
             entries = document.get_toc() or []
     except (OSError, RuntimeError, ValueError):

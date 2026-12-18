@@ -5,7 +5,9 @@
 """
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
+import json
 from pathlib import Path
 import re
 from uuid import uuid4
@@ -14,8 +16,11 @@ from langsmith import Client, tracing_context
 from langgraph.graph import END, START, StateGraph
 
 from parsing_agent.borderless_tables import recover_borderless_tables_in_markdown
+from parsing_agent.cache import lookup_cached_result, store_cached_result
 from parsing_agent.config import WorkflowConfig
+from parsing_agent.document_ir import build_document_ir
 from parsing_agent.evaluation import DeterministicEvaluator
+from parsing_agent.figures import extract_pdf_figures, inject_figure_links_in_markdown
 from parsing_agent.filetype import is_image_source, is_pdf_source
 from parsing_agent.format_parsers import STRUCTURED_SUFFIX_PARSERS
 from parsing_agent.ingestion import build_document_source
@@ -40,7 +45,9 @@ from parsing_agent.repair import (
     apply_table_normalizations,
     identify_repair_targets,
 )
+from parsing_agent.page_reparse import reparse_problematic_pages, select_problematic_pages
 from parsing_agent.reporting import write_workflow_artifacts
+from parsing_agent.verification import evaluate_verification_and_hitl_decision
 from parsing_agent.visual_repair import (
     OpenAIVisualTableRecoverer,
     _page_table_selector_from_label,
@@ -102,11 +109,22 @@ class WorkflowRunner:
         self._source_text_cache.clear()
         self._candidate_content_cache.clear()
         reset_llm_usage()
+        resolved_input = Path(input_path)
         resolved_output_dir = Path(output_dir)
+        effective_run_id = run_id or uuid4().hex
+        if self._config.result_cache_enabled:
+            cached = lookup_cached_result(
+                resolved_input,
+                self._config,
+                resolved_output_dir,
+                run_id=effective_run_id,
+            )
+            if cached is not None:
+                return cached
         source = self._externalize_source_text(
             build_document_source(
-                Path(input_path),
-                run_id=run_id or uuid4().hex,
+                resolved_input,
+                run_id=effective_run_id,
                 config=self._config,
                 artifact_dir=resolved_output_dir / "ocr",
             )
@@ -126,17 +144,91 @@ class WorkflowRunner:
         ):
             graph_state = self._graph.invoke({"source": source}, config=invoke_config)
         result = graph_state["result"]
+        materialized_source = self._materialize_source_text(source)
+        extracted_figures: list[dict[str, object]] = []
+        if (
+            self._config.extract_figures_enabled
+            and is_pdf_source(materialized_source)
+            and materialized_source.path.exists()
+        ):
+            extracted_figures = extract_pdf_figures(
+                materialized_source.path,
+                resolved_output_dir,
+                max_figures=self._config.extract_figures_max_count,
+            )
+            if extracted_figures:
+                linked_content = inject_figure_links_in_markdown(
+                    result.best_candidate.content, extracted_figures
+                )
+                if linked_content != result.best_candidate.content:
+                    result.best_candidate = replace(result.best_candidate, content=linked_content)
+
+        ir_path: Path | None = None
+        ir_dict: dict[str, object] | None = None
+        if self._config.emit_document_ir:
+            doc_ir = build_document_ir(
+                materialized_source,
+                result.best_candidate,
+                figures=extracted_figures,
+            )
+            ir_dict = doc_ir.to_dict()
+            resolved_output_dir.mkdir(parents=True, exist_ok=True)
+            ir_path = resolved_output_dir / f"{source.path.stem}.ir.json"
+            ir_path.write_text(
+                json.dumps(ir_dict, ensure_ascii=False, indent=2),
+                encoding="utf-8",
+            )
+            result.report["document_ir"] = doc_ir.summary_dict(ir_path=str(ir_path))
+            result.report.setdefault("monitoring", {})
+            result.report["monitoring"]["extracted_figures"] = {
+                "count": len(extracted_figures),
+                "paths": [str(f["image_path"]) for f in extracted_figures if f.get("image_path")],
+            }
+
         expected_artifacts = self._artifact_paths(output_dir, source.path)
         result.artifacts = {name: str(path) for name, path in expected_artifacts.items()}
         feedback_log_path = append_judge_feedback_record(self._config, result)
         result.report.setdefault("monitoring", {})
         result.report["monitoring"]["judge_feedback_log_path"] = str(feedback_log_path)
         result.report["monitoring"]["llm_usage"] = llm_usage_summary()
+        result.report["monitoring"]["cache_hit"] = False
         written_artifacts = write_workflow_artifacts(result, output_dir)
         artifacts = self._finalize_artifacts(written_artifacts, expected_artifacts)
+        if ir_path is not None and ir_path.exists():
+            artifacts["document_ir"] = ir_path
         artifacts.update({name: Path(path) for name, path in result.source.ocr_artifacts.items()})
         result.artifacts = {name: str(path) for name, path in artifacts.items()}
+        if self._config.result_cache_enabled:
+            store_cached_result(
+                resolved_input,
+                self._config,
+                result,
+                ir_dict=ir_dict,
+            )
         return result, artifacts
+
+    def run_batch(
+        self,
+        input_paths: list[Path],
+        output_dir: Path,
+        *,
+        max_workers: int = 4,
+    ) -> list[tuple[WorkflowResult, dict[str, Path]]]:
+        """Process multiple documents concurrently using isolated per-document runners."""
+        resolved_paths = [Path(p) for p in input_paths]
+        if len(resolved_paths) <= 1 or max_workers <= 1:
+            return [self.run(path, Path(output_dir) / path.stem) for path in resolved_paths]
+
+        def _run_one(path: Path) -> tuple[WorkflowResult, dict[str, Path]]:
+            worker_runner = WorkflowRunner(
+                config=self._config,
+                parser_registry=self._parser_registry,
+            )
+            return worker_runner.run(path, Path(output_dir) / path.stem)
+
+        workers = min(max_workers, len(resolved_paths))
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            return list(pool.map(_run_one, resolved_paths))
 
     def get_graph(self):
         return self._graph.get_graph()
@@ -462,17 +554,35 @@ class WorkflowRunner:
                     not in failed_visual_task_keys
                 ]
                 if chunk_tasks:
-                    repair_task_results = [
-                        result
-                        for task in chunk_tasks
-                        for result in self._repair_chunk_node(
-                            {
-                                "source": source,
-                                "task": task,
-                                "candidate": repaired_candidate,
-                            }
-                        )["repair_task_results"]
-                    ]
+                    if len(chunk_tasks) > 1:
+                        with ThreadPoolExecutor(max_workers=min(len(chunk_tasks), 4)) as pool:
+                            chunk_outputs = list(
+                                pool.map(
+                                    lambda task: self._repair_chunk_node(
+                                        {
+                                            "source": source,
+                                            "task": task,
+                                            "candidate": repaired_candidate,
+                                        }
+                                    )["repair_task_results"],
+                                    chunk_tasks,
+                                )
+                            )
+                        repair_task_results = [
+                            result for batch in chunk_outputs for result in batch
+                        ]
+                    else:
+                        repair_task_results = [
+                            result
+                            for task in chunk_tasks
+                            for result in self._repair_chunk_node(
+                                {
+                                    "source": source,
+                                    "task": task,
+                                    "candidate": repaired_candidate,
+                                }
+                            )["repair_task_results"]
+                        ]
                     for chunk_result in repair_task_results:
                         visual_repair_rejections.extend(chunk_result.rejections)
                     merged = self._merge_repair_chunks_node(
@@ -659,7 +769,11 @@ class WorkflowRunner:
             # 이 정규화들을 감점하기 때문에(라벨 기반 표 메트릭의 오판)
             # 루프 안이 아니라 여기서 적용한다 — apply_table_normalizations 참고.
             normalized_content, post_loop_normalizations = apply_table_normalizations(candidate.content)
-            if is_pdf_source(state["source"]) and state["source"].path.exists():
+            if (
+                is_pdf_source(state["source"])
+                and state["source"].path.exists()
+                and not candidate.metadata.get("borderless_tables_already_applied")
+            ):
                 normalized_content, recovered_count = recover_borderless_tables_in_markdown(
                     state["source"].path,
                     normalized_content,
@@ -672,6 +786,83 @@ class WorkflowRunner:
                     "Post-loop table normalizations applied after scoring "
                     f"(metrics reflect pre-normalization content): {', '.join(post_loop_normalizations)}"
                 )
+        materialized_source = self._materialize_source_text(state["source"])
+        gate_failures = self._quality_gate_failures(metrics)
+        rollback_events = list(state.get("rollback_events") or [])
+        hitl_decision = evaluate_verification_and_hitl_decision(
+            materialized_source,
+            candidate,
+            metrics,
+            self._config,
+            quality_gate_failures=gate_failures,
+            rollback_events=rollback_events,
+        )
+
+        # 2-Stage Page-Targeted Partial Re-Parsing: only when HITL flags specific pages!
+        page_reparse_report: dict[str, object] = {"attempted": False, "adopted": False, "pages": []}
+        if (
+            self._config.page_reparse_enabled
+            and not hitl_decision.auto_processable
+            and is_pdf_source(materialized_source)
+            and materialized_source.path.exists()
+        ):
+            bad_pages = select_problematic_pages(
+                materialized_source,
+                candidate,
+                metrics,
+                hitl_decision,
+                max_pages=self._config.page_reparse_max_pages,
+            )
+            if bad_pages:
+                reparsed_candidate, meta = reparse_problematic_pages(
+                    materialized_source,
+                    candidate,
+                    bad_pages,
+                    self._config,
+                )
+                page_reparse_report = {**meta, "adopted": False, "before_score": round(metrics.total_score, 4)}
+                if reparsed_candidate is not None:
+                    new_metrics = self._evaluator.evaluate(materialized_source, reparsed_candidate)
+                    new_gate_failures = self._quality_gate_failures(new_metrics)
+                    new_hitl = evaluate_verification_and_hitl_decision(
+                        materialized_source,
+                        reparsed_candidate,
+                        new_metrics,
+                        self._config,
+                        quality_gate_failures=new_gate_failures,
+                        rollback_events=rollback_events,
+                    )
+                    old_teds = metrics.table_cell_similarity or 0.0
+                    new_teds = new_metrics.table_cell_similarity or 0.0
+                    no_consistency_regression = (
+                        new_hitl.header_numeric_binding >= hitl_decision.header_numeric_binding - 0.05
+                        and len(new_hitl.review_reasons) <= len(hitl_decision.review_reasons)
+                    )
+                    improved = no_consistency_regression and (
+                        new_metrics.total_score > metrics.total_score + 0.005
+                        or (new_hitl.auto_processable and not hitl_decision.auto_processable and new_metrics.total_score >= metrics.total_score - 0.01)
+                        or (new_teds > old_teds + 0.03 and new_metrics.total_score >= metrics.total_score - 0.01)
+                    )
+                    page_reparse_report["after_score"] = round(new_metrics.total_score, 4)
+                    page_reparse_report["before_teds"] = round(old_teds, 4) if metrics.table_cell_similarity is not None else None
+                    page_reparse_report["after_teds"] = round(new_teds, 4) if new_metrics.table_cell_similarity is not None else None
+                    if improved:
+                        candidate = reparsed_candidate
+                        metrics = new_metrics
+                        gate_failures = new_gate_failures
+                        hitl_decision = new_hitl
+                        page_reparse_report["adopted"] = True
+                    else:
+                        rollback_events.append(
+                            {
+                                "iteration": int(state.get("iteration_count", 0)),
+                                "stage": "page_targeted_reparse",
+                                "regressed_score": float(new_metrics.total_score),
+                                "restored_score": float(metrics.total_score),
+                            }
+                        )
+                        page_reparse_report["rolled_back"] = True
+
         summary = self._build_document_summary(state["source"], candidate.content)
         result = WorkflowResult(
             source=state["source"],
@@ -681,10 +872,13 @@ class WorkflowRunner:
             repairs=repairs,
             report={
                 "quality_gate": {
-                    "passed": not self._quality_gate_failures(metrics),
-                    "selected_candidate_passed": not self._quality_gate_failures(metrics),
-                    "selected_candidate_failed_checks": self._quality_gate_failures(metrics),
+                    "passed": not gate_failures,
+                    "selected_candidate_passed": not gate_failures,
+                    "selected_candidate_failed_checks": gate_failures,
                 },
+                "verification": hitl_decision.to_verification_dict(),
+                "human_review_decision": hitl_decision.to_decision_dict(),
+                "page_reparse": page_reparse_report,
                 "monitoring": {
                     "judge_grounding_pages": []
                     if metrics.judge_result is None
@@ -700,7 +894,7 @@ class WorkflowRunner:
                     "post_loop_normalizations": post_loop_normalizations,
                     "visual_repair_rejections": list(state.get("visual_repair_rejections") or []),
                     "parse_errors": list(state.get("parse_errors") or []),
-                    "rollback_events": list(state.get("rollback_events") or []),
+                    "rollback_events": rollback_events,
                 },
                 "diagnosed_issues": list(state.get("diagnosed_issues_history") or []),
                 "repair_plan": list(state.get("repair_plan_history") or []),

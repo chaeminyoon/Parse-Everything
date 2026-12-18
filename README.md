@@ -16,13 +16,13 @@ Parse Everything is an agentic parsing workflow for long, table-heavy PDFs and s
 
 ## Key Capabilities
 
-- **Iterative quality loop**: Runs `parse -> evaluate -> inspect -> route -> repair` until the quality gate (`0.70`) passes or the repair budget (3 rounds) is reached, rolling back whenever a repair lowers the score.
-- **Cross-parser fusion**: Pools candidates from `opendataloader-pdf`, layout-first PyMuPDF, and optional `docling`, adopting alternate table blocks only when they survive verification.
-- **TOC structure floor**: Restores declared headings and page-marker positions from the PDF's own bookmark tree.
-- **Cost-tiered repair routing**: Applies free heuristics first, escalates stalled issues to LLM text repair, and reserves multimodal vision reconstruction for broken tables.
-- **Evidence-checked vision repair**: Verifies reconstructed table cells against the PDF text layer and rejects patches on `content_mismatch`.
-- **Unified multi-format ingestion**: Routes `.docx`, `.pptx`, `.xlsx`, `.odt`, `.csv`, `.html`, `.json`, `.yaml`, `.xml`, and Surya OCR images through the same evaluation contract.
-- **Keyless mode**: Runs offline without any API key using deterministic metrics, heuristics, and cross-parser fusion.
+- **Fast single-pass native PDF engine (`fast-pdf`)**: Extracts text and vector drawings in one PyMuPDF pass (`pdf_context.py`, `fast_vector_tables.py`) with BFS merged-cell (`rowspan`/`colspan`) flattening, multi-column reading order, running header/footer stripping, and cross-page table stitching (**21–35× faster** than the legacy multi-pass pipeline).
+- **Consistency verification & HITL auto-processing gate**: Runs 13 deterministic checks (`verification.py`, `invariants.py`)—numeric retention, table header-to-numeric binding, reading-order LIS, TEDS-lite cell grounding, raster blindness guard, OCR confidence guard, and **domain invariants** (table total arithmetic verification + clinical dosage/unit corruption detection)—to route documents into `auto_accept` vs. `human_review` with priority and reason codes.
+- **Multi-backend OCR & 2-Tier VLM escalation**: Supports `auto` fallback across macOS Apple Vision (`ocrmac`), Tesseract (with parallel 0/90/180/270° auto-rotation and TSV word-confidence scoring), Surya OCR, and OpenAI / local OpenAI-compatible VLM escalation (`--ocr-vlm-base-url` for MLX-VLM, vLLM, or Ollama).
+- **Iterative quality loop & targeted page re-parsing**: Runs `parse -> evaluate -> inspect -> route -> repair` with rollback protection, plus 2-stage page-targeted re-parsing (`page_reparse.py`) that re-processes only defective pages and rejects regressions.
+- **Structured Document IR, figure cropping, & content-hash caching**: Emits `<doc>.ir.json` (`document_ir.py`) with `(page, bbox, parent_heading_id)` grounding and table `header_numeric_pairs`, crops PDF figures/charts into `figures/` (`figures.py`), and supports `--workers` multi-file concurrency + SHA-256 `--cache` (`cache.py`, **73–128× faster** on repeated documents).
+- **Cross-parser fusion & TOC structure floor**: Pools `fast-pdf`, `opendataloader-pdf`, layout-first PyMuPDF, and optional `docling`, restoring PDF bookmark headings and adopting alternate table blocks only when verified.
+- **Unified multi-format & keyless mode**: Handles PDF, `.docx`, `.pptx`, `.xlsx`, `.odt`, `.csv`, `.html`, `.json`, `.yaml`, `.xml`, and images offline without an API key, with optional LLM/VLM repair escalation when configured.
 
 ## Workflow & Repair Strategy
 
@@ -90,13 +90,14 @@ graph TB
 
 | Layer | Choice | Role |
 |---|---|---|
-| Orchestration | LangGraph | Six-node state machine with conditional edges and typed state |
-| LLM calls | OpenAI-compatible REST (`urllib`) | Single `_call_with_retry` and cost-accounting path across judge, text, and vision |
-| PDF handling | PyMuPDF | Page rendering, ruled-table detection, TEDS-lite ground grid, page crops |
-| Parser pool | `opendataloader-pdf`, layout-first PyMuPDF, `docling` (optional) | Swappable adapter registry with verified block fusion |
-| OCR | Surya subprocess | Optional scanned-page support (fail-open) |
+| Orchestration | LangGraph | Six-node state machine with conditional edges, rollback guard, and typed state |
+| LLM / VLM calls | OpenAI-compatible REST (`urllib`) | Single retry & usage-accounting path across judge, text repair, table vision, and VLM OCR (cloud or local `--ocr-vlm-base-url`) |
+| PDF handling | PyMuPDF single-pass context (`pdf_context.py`) | Shared text/drawing extraction, vector BFS merged-cell tables, TEDS-lite grids, figure cropping, page crops |
+| Parser pool | `fast-pdf`, `opendataloader-pdf`, `layout-first-pdf`, `docling` (optional) | Swappable adapter registry with verified block fusion & page-targeted re-parsing |
+| Verification & IR | `verification.py`, `invariants.py`, `document_ir.py`, `cache.py` | 13 consistency/invariant checks, HITL `auto_accept`/`human_review` gate, bbox-grounded IR, SHA-256 cache |
+| OCR | `auto` (`apple-vision` / `tesseract` / `surya` / `vlm`) | Auto-orientation (0/90/180/270°), word-level confidence scoring, low-confidence VLM escalation |
 | Tracing | LangSmith | Structured node summaries only (document bodies excluded) |
-| Tests | `pytest`, `uv`, GitHub Actions | Mock-based suite running without API keys |
+| Tests | `pytest` (326 tests), `uv`, GitHub Actions | Offline test suite running without API keys |
 
 ## Benchmarks
 
@@ -167,6 +168,21 @@ Those findings drove six concrete fixes documented in [golden/PILOT_FINDINGS.md]
 5. Korean OCR fallback (`mac-ocr`): uses Apple Vision (`ocrmac`) on macOS instead of Chinese-biased RapidOCR defaults.
 6. Vector diagram verdict: confirmed flowcharts (`Figure`) should not be forced into Markdown tables.
 
+### 6. Fast Native Engine, Consistency Verification, OCR & Cache Benchmark
+
+Measured with [benchmarks/run_four_criteria_eval.py](benchmarks/run_four_criteria_eval.py) ([results JSON](benchmarks/results/four_criteria_results.json)) on the 6 GT PDFs, a 100-page stress PDF, 5 defect/false-positive traps, 4 public real-world PDFs, and 3 prescription images (Apple M5, keyless mode):
+
+| Suite / Scenario | Before | After | Gain / Result |
+|---|---:|---:|---|
+| 6 GT PDFs (total / median) | `2.052s` / `0.71s` | **`0.097s` / `15.1ms`** | **21.2× faster**, CER/WER `0.0000`, TEDS `1.0000`, Heading F1 `0.7694 -> 0.9333` |
+| 100-page stress PDF | `10.471s` | **`0.302s`** | **34.7× faster** (including Document IR emission) |
+| 5 defect / false-positive traps | `100%` FP | **`0%` FP** | **100% false-positive reduction** via HITL gate |
+| Real PDFs (4 public KR/EN PDFs) | `0.700–0.896` | **`0.904–0.942`** | Multi-page stitching, 2-col order, figure cropping, `--cache` warm hits **73–128× faster** (`3.8–13.7ms`) |
+| 270°-rotated KR/EN printed Rx (`apple-vision` vs `tesseract`) | `4.47s`, `30mg->30078` *(caught by invariant)* | **`0.57s`**, `100%` conf, **0 errors** | **7.8× faster** (`auto_accept`); Tesseract's dosage corruption blocked by `clinical_dosage_invariant_violation` |
+| 2 real handwritten Wikimedia Rx photos | Unhandled crash | **`1.62–1.92s`** | Safely routed to **`human_review` (`priority=high`)**; auto-escalates when VLM/API key is set |
+
+Reproduce the 4-criteria benchmark with `uv run python benchmarks/run_four_criteria_eval.py`.
+
 ## Quick Example & Multi-Format Output
 
 ```console
@@ -213,14 +229,21 @@ Requires Python 3.11+ and [uv](https://docs.astral.sh/uv/).
 ```bash
 git clone https://github.com/chaeminyoon/Parse-Everything
 cd Parse-Everything
-uv sync
+uv sync --extra dev
+# On macOS, enable Apple Vision Neural Engine OCR:
+uv sync --extra dev --extra mac-ocr
 
 export OPENAI_API_KEY=sk-...   # optional; runs keyless deterministic mode if unset
 uv run parsing-agent document.pdf --output-dir outputs/run-1
-uv run pytest
+# Batch concurrency + SHA-256 content-hash cache:
+uv run parsing-agent docs/*.pdf --workers 4 --cache
+# Image / prescription OCR (auto-enables OCR for image files; optional local VLM server):
+uv run --extra mac-ocr parsing-agent photo.jpg --ocr-vlm-base-url http://localhost:8000/v1
+
+uv run --extra dev pytest
 ```
 
-Each run writes `<doc>.md` and `<doc>.json` (score trajectory, diagnosed issues, repair plan, skipped routes, rollback events, visual rejections, and token usage). Structured non-PDF formats are scored on normalized plain content (`PARSING_AGENT_STRUCTURED_CONTENT_EVALUATION_ENABLED`, default on) so adding Markdown headings or tables does not penalize string similarity.
+Each run writes `<doc>.md`, `<doc>.ir.json` (bbox-grounded Document IR with table `header_numeric_pairs`), `<doc>.json` (score trajectory, consistency/invariant verification, `human_review_decision`, repair plan, rollback events, and token usage), and cropped PDF charts under `figures/`. Structured non-PDF formats are scored on normalized plain content (`PARSING_AGENT_STRUCTURED_CONTENT_EVALUATION_ENABLED`, default on) so adding Markdown headings or tables does not penalize string similarity.
 
 ## Limitations
 
@@ -233,17 +256,20 @@ Each run writes `<doc>.md` and `<doc>.json` (score trajectory, diagnosed issues,
 
 ```text
 src/parsing_agent/
-├── cli.py / config.py             # CLI entry point & PARSING_AGENT_* settings
-├── workflow.py / workflow_state.py # LangGraph state machine, rollback, typed contracts
-├── parsers.py / borderless_tables.py / docling_parser.py / fusion.py # Parser adapters & fusion
-├── format_parsers.py / ocr.py     # OOXML/SpreadsheetML/web/data adapters & Surya OCR
-├── evaluation.py / judge.py / table_metrics.py / toc.py # Deterministic + VLM judge & TOC
+├── cli.py / config.py / cache.py  # CLI entry point, PARSING_AGENT_* settings & SHA-256 cache
+├── workflow.py / workflow_state.py # LangGraph state machine, rollback, batch & typed contracts
+├── pdf_context.py / fast_vector_tables.py # Single-pass PyMuPDF context & BFS vector tables
+├── parsers.py / borderless_tables.py / docling_parser.py / fusion.py / page_reparse.py
+├── format_parsers.py / ocr.py     # Office/web/data adapters & multi-backend OCR (Vision/Tesseract/Surya/VLM)
+├── evaluation.py / verification.py / invariants.py / judge.py / table_metrics.py / toc.py
+├── document_ir.py / figures.py    # Grounded Document IR (<doc>.ir.json) & PDF figure cropping
 ├── repair.py / llm_repair.py / visual_repair.py / visual_tasks.py / visual_tables.py
 └── reporting.py / tracing.py / llm_usage.py / monitoring.py / filetype.py / textutil.py
 benchmarks/   golden/   tests/   docs/EXAMPLES.md
 ```
 
-- [x] PDF, `.docx`, `.pptx`, `.xlsx`, `.odt`, `.csv`, `.html`, `.json`, `.yaml`, `.xml`, and Surya OCR image parsing
+- [x] Fast native PDF engine (`fast-pdf`), multi-format office/web/data, and multi-backend OCR (`apple-vision`, `tesseract`, `surya`, `vlm`)
+- [x] Deterministic consistency verification, domain invariants (table arithmetic & clinical dosage), HITL gate, Document IR, and content-hash cache
 
 ## License
 

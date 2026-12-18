@@ -15,6 +15,7 @@
 """
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 import re
 from pathlib import Path
 
@@ -162,12 +163,17 @@ def _single_alternate_content(source: DocumentSource, alternate_name: str) -> st
 
 
 def _alternate_candidate_contents(source: DocumentSource, current_parser: str) -> list[str]:
-    contents: list[str] = []
-    for alternate_name in _alternate_parser_names(current_parser):
-        content = _single_alternate_content(source, alternate_name)
-        if content:
-            contents.append(content)
-    return contents
+    names = _alternate_parser_names(current_parser)
+    if len(names) <= 1:
+        return [
+            content
+            for name in names
+            if (content := _single_alternate_content(source, name))
+        ]
+    # Run alternate parsers concurrently while preserving deterministic pool order.
+    with ThreadPoolExecutor(max_workers=len(names)) as pool:
+        results = list(pool.map(lambda name: _single_alternate_content(source, name), names))
+    return [content for content in results if content]
 
 
 def fuse_tables_from_alternate(

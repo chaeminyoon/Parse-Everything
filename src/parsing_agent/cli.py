@@ -7,16 +7,24 @@ import sys
 from dotenv import find_dotenv, load_dotenv
 
 from parsing_agent.config import WorkflowConfig
+from parsing_agent.filetype import is_image
+from parsing_agent.ingestion import detect_media_type
 from parsing_agent.workflow import WorkflowRunner
 
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Run the parsing agent workflow.")
-    parser.add_argument("input_path", help="Path to the source document.")
+    parser.add_argument("input_path", nargs="+", help="Path(s) to source document(s).")
     parser.add_argument(
         "--output-dir",
         default="outputs",
         help="Directory for workflow artifacts.",
+    )
+    parser.add_argument(
+        "--workers",
+        type=int,
+        default=1,
+        help="Number of concurrent workers when processing multiple documents.",
     )
     parser.add_argument(
         "--parser",
@@ -63,6 +71,34 @@ def build_parser() -> argparse.ArgumentParser:
         help="Maximum number of repair and re-evaluation rounds per candidate.",
     )
     parser.add_argument(
+        "--ocr",
+        action="store_true",
+        help="Enable OCR for image inputs and low-text scanned PDFs.",
+    )
+    parser.add_argument(
+        "--no-ocr",
+        action="store_true",
+        help="Disable OCR even when image inputs are passed.",
+    )
+    parser.add_argument(
+        "--ocr-provider",
+        choices=["auto", "apple-vision", "tesseract", "surya", "vlm"],
+        help="OCR backend to use (default: auto).",
+    )
+    parser.add_argument(
+        "--ocr-languages",
+        help="OCR language pack string for Tesseract (e.g., kor+eng, eng).",
+    )
+    parser.add_argument(
+        "--ocr-vlm-base-url",
+        help="Optional local OpenAI-compatible VLM server URL (e.g., http://localhost:8000/v1 for MLX-VLM / vLLM / Ollama).",
+    )
+    parser.add_argument(
+        "--cache",
+        action="store_true",
+        help="Enable SHA-256 content-hash result caching for instant re-runs on repeated documents.",
+    )
+    parser.add_argument(
         "--langsmith-project",
         help="Optional LangSmith project name for this run.",
     )
@@ -99,11 +135,21 @@ def main(argv: list[str] | None = None) -> int:
     _load_project_dotenv()
     parser = build_parser()
     args = parser.parse_args(argv)
-    input_path = Path(args.input_path)
-    resolved_output_dir = _resolve_output_dir(input_path, Path(args.output_dir))
+    input_paths = [Path(p) for p in args.input_path]
     base_config = WorkflowConfig()
+    has_image_input = any(is_image(detect_media_type(p), p) for p in input_paths)
+    ocr_enabled = (
+        False
+        if args.no_ocr
+        else (args.ocr or base_config.ocr_enabled or has_image_input)
+    )
     config = WorkflowConfig(
         parser_names=args.parsers or base_config.parser_names,
+        ocr_enabled=ocr_enabled,
+        ocr_provider=args.ocr_provider or base_config.ocr_provider,
+        ocr_languages=args.ocr_languages or base_config.ocr_languages,
+        ocr_vlm_base_url=args.ocr_vlm_base_url or base_config.ocr_vlm_base_url,
+        result_cache_enabled=args.cache or base_config.result_cache_enabled,
         judge_model=args.judge_model if args.judge_model is not None else base_config.judge_model,
         judge_base_url=args.judge_base_url or base_config.judge_base_url,
         judge_weight=args.judge_weight,
@@ -115,22 +161,35 @@ def main(argv: list[str] | None = None) -> int:
         langsmith_tracing=args.langsmith_tracing or base_config.langsmith_tracing,
     )
     runner = WorkflowRunner(config=config)
-    result, artifacts = runner.run(input_path, output_dir=resolved_output_dir)
-    print(f"Best score: {result.metrics.total_score:.3f}")
-    if result.document_summary is not None:
-        stats = result.document_summary.stats
-        print(f"Document: {result.document_summary.file_name}")
-        print(
-            "Stats: "
-            f"{stats.get('character_count', 0)} chars, "
-            f"{stats.get('word_count', 0)} words, "
-            f"{stats.get('line_count', 0)} lines"
-        )
-    if config.langsmith_tracing:
-        project_name = config.langsmith_project or "default"
-        print(f"LangSmith: enabled (project={project_name})")
-    print(f"Output: {artifacts['parsed_output']}")
-    print(f"Report: {artifacts['json_report']}")
+    if len(input_paths) == 1:
+        resolved_output_dir = _resolve_output_dir(input_paths[0], Path(args.output_dir))
+        runs = [runner.run(input_paths[0], output_dir=resolved_output_dir)]
+    else:
+        runs = runner.run_batch(input_paths, output_dir=Path(args.output_dir), max_workers=max(1, args.workers))
+
+    for result, artifacts in runs:
+        print(f"Best score: {result.metrics.total_score:.3f}")
+        hitl = result.report.get("human_review_decision") or {}
+        if hitl:
+            reasons_text = f" reasons={','.join(hitl['review_reasons'])}" if hitl.get("review_reasons") else ""
+            print(
+                f"Decision: {hitl.get('decision', 'unknown')} "
+                f"(confidence={hitl.get('confidence', 0.0):.3f}, priority={hitl.get('review_priority', 'none')}{reasons_text})"
+            )
+        if result.document_summary is not None:
+            stats = result.document_summary.stats
+            print(f"Document: {result.document_summary.file_name}")
+            print(
+                "Stats: "
+                f"{stats.get('character_count', 0)} chars, "
+                f"{stats.get('word_count', 0)} words, "
+                f"{stats.get('line_count', 0)} lines"
+            )
+        if config.langsmith_tracing:
+            project_name = config.langsmith_project or "default"
+            print(f"LangSmith: enabled (project={project_name})")
+        print(f"Output: {artifacts['parsed_output']}")
+        print(f"Report: {artifacts['json_report']}")
     return 0
 
 

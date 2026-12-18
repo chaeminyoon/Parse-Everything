@@ -18,6 +18,7 @@ from parsing_agent.format_parsers import (
 )
 from parsing_agent.models import DocumentSource
 from parsing_agent.ocr import run_ocr, should_run_ocr
+from parsing_agent.pdf_context import get_pdf_context
 from parsing_agent.textutil import read_text_with_fallback
 
 
@@ -27,9 +28,17 @@ def detect_media_type(path: Path) -> str:
 
 
 def extract_text_from_pdf(path: Path) -> tuple[str, int]:
-    reader = PdfReader(str(path))
-    pages = [page.extract_text() or "" for page in reader.pages]
-    return "\n\n".join(pages).strip(), len(pages)
+    """Extract PDF text via single-pass PyMuPDF context (10-20x faster than pypdf).
+
+    Falls back to ``pypdf.PdfReader`` if PyMuPDF fails to open the file.
+    """
+    try:
+        ctx = get_pdf_context(path)
+        return ctx.full_text, ctx.page_count
+    except Exception:  # noqa: BLE001 - fall back to pure-Python pypdf reader
+        reader = PdfReader(str(path))
+        pages = [page.extract_text() or "" for page in reader.pages]
+        return "\n\n".join(pages).strip(), len(pages)
 
 
 def extract_source_text(path: Path, media_type: str) -> tuple[str | None, int | None]:
@@ -123,6 +132,13 @@ _IMAGE_DIAGNOSTIC_MAX_PAGES = 40
 
 def estimate_pdf_image_ratio(path: Path, max_pages: int = _IMAGE_DIAGNOSTIC_MAX_PAGES) -> dict:
     """PDF의 이미지 블록 면적 비율과 개수를 표본 추정한다. 실패 시 빈 dict."""
+    if max_pages == _IMAGE_DIAGNOSTIC_MAX_PAGES:
+        try:
+            ctx = get_pdf_context(path)
+            if ctx.image_diagnostics:
+                return dict(ctx.image_diagnostics)
+        except Exception:  # noqa: BLE001 - fall back to direct scan
+            pass
     try:
         import fitz
 

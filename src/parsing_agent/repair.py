@@ -149,51 +149,55 @@ def _missing_table_caption_lines(source: DocumentSource, text: str) -> list[tupl
     ]
 
 
-def _recover_missing_structured_source_lines(source: DocumentSource, text: str) -> str:
-    lines = text.splitlines()
+def _splice_missing_lines(
+    lines: list[str],
+    missing_lines: list[tuple[str, str | None, str | None]],
+) -> list[str]:
+    """Insert missing structured lines in a single O(N + M) pass instead of
+    rebuilding the full line-index dictionary on every insertion.
+    """
     candidate_indexes = _find_present_candidate_line_indexes(lines)
-    missing_lines = _missing_structured_source_lines(source, text)
-    if not missing_lines:
-        return text
-    result = list(lines)
+    before_index: dict[int, list[str]] = {}
+    after_index: dict[int, list[str]] = {}
     inserted: set[str] = set()
     for missing_line, previous_anchor, next_anchor in missing_lines:
         normalized_missing = _normalize_compare_line(missing_line)
         if normalized_missing in inserted or normalized_missing in candidate_indexes:
             continue
         if next_anchor is not None and next_anchor in candidate_indexes:
-            insert_at = candidate_indexes[next_anchor]
+            before_index.setdefault(candidate_indexes[next_anchor], []).append(missing_line)
         elif previous_anchor is not None and previous_anchor in candidate_indexes:
-            insert_at = candidate_indexes[previous_anchor] + 1
+            after_index.setdefault(candidate_indexes[previous_anchor], []).append(missing_line)
         else:
             continue
-        result.insert(insert_at, missing_line)
-        candidate_indexes = _find_present_candidate_line_indexes(result)
         inserted.add(normalized_missing)
+    if not inserted:
+        return lines
+    result: list[str] = []
+    for idx, line in enumerate(lines):
+        if idx in before_index:
+            result.extend(before_index[idx])
+        result.append(line)
+        if idx in after_index:
+            result.extend(after_index[idx])
+    return result
+
+
+def _recover_missing_structured_source_lines(source: DocumentSource, text: str) -> str:
+    lines = text.splitlines()
+    missing_lines = _missing_structured_source_lines(source, text)
+    if not missing_lines:
+        return text
+    result = _splice_missing_lines(lines, missing_lines)
     return _join_lines(result, text)
 
 
 def _recover_missing_table_caption_lines(source: DocumentSource, text: str) -> str:
     lines = text.splitlines()
-    candidate_indexes = _find_present_candidate_line_indexes(lines)
     missing_lines = _missing_table_caption_lines(source, text)
     if not missing_lines:
         return text
-    result = list(lines)
-    inserted: set[str] = set()
-    for missing_line, previous_anchor, next_anchor in missing_lines:
-        normalized_missing = _normalize_compare_line(missing_line)
-        if normalized_missing in inserted or normalized_missing in candidate_indexes:
-            continue
-        if next_anchor is not None and next_anchor in candidate_indexes:
-            insert_at = candidate_indexes[next_anchor]
-        elif previous_anchor is not None and previous_anchor in candidate_indexes:
-            insert_at = candidate_indexes[previous_anchor] + 1
-        else:
-            continue
-        result.insert(insert_at, missing_line)
-        candidate_indexes = _find_present_candidate_line_indexes(result)
-        inserted.add(normalized_missing)
+    result = _splice_missing_lines(lines, missing_lines)
     return _join_lines(result, text)
 
 

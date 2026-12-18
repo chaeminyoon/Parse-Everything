@@ -16,13 +16,13 @@
 
 ## 핵심 기능
 
-- **반복 품질 루프**: 품질 게이트(`0.70`)를 통과하거나 수리 예산(최대 3라운드)에 도달할 때까지 `parse -> evaluate -> inspect -> route -> repair`를 반복하고, 점수 하락 시 즉시 롤백합니다.
-- **교차 파서 융합**: `opendataloader-pdf`, layout-first PyMuPDF, 선택적 `docling` 후보를 모아 검증을 통과한 표 블록만 채택합니다.
-- **PDF 북마크(TOC) 복원**: 문서 자체 목차 트리를 구조 하한으로 삼아 누락된 제목과 페이지 마커를 복구합니다.
-- **비용 단계별 수리 라우팅**: 무료 휴리스틱을 먼저 적용하고, 정체된 이슈만 LLM 텍스트 수리로 승격하며, 깨진 표만 비전 모델로 재구성합니다.
-- **원문 대조 비전 수리**: 재구성된 표 셀을 PDF 텍스트 레이어와 대조해 기준 미달 시 `content_mismatch`로 패치를 거부합니다.
-- **통합 다중 포맷 지원**: `.docx`, `.pptx`, `.xlsx`, `.odt`, `.csv`, `.html`, `.json`, `.yaml`, `.xml` 및 Surya OCR 이미지를 같은 평가 루프로 처리합니다.
-- **키리스(Keyless) 모드**: API 키 없이도 결정적 메트릭, 휴리스틱, 교차 파서 융합만으로 동작합니다.
+- **초고속 단일 패스 네이티브 PDF 엔진 (`fast-pdf`)**: PyMuPDF 1회 패스([pdf_context.py](src/parsing_agent/pdf_context.py), [fast_vector_tables.py](src/parsing_agent/fast_vector_tables.py))로 텍스트·선분을 추출하며 BFS 병합 셀(`rowspan`/`colspan`) 평탄화, 다단 읽기 순서 복원, 머리글·바닥글 제거, 페이지 경계 표 병합을 수행합니다(기존 대비 **21~35배 속도 향상**).
+- **정확성·일관성 검증 및 HITL 자동 처리 게이트**: 13개 결정적 검증([verification.py](src/parsing_agent/verification.py), [invariants.py](src/parsing_agent/invariants.py))—수치 보존율, 표 헤더-숫자 바인딩, 읽기 순서 LIS, TEDS-lite 셀 근거, 래스터 맹점 가드, OCR 신뢰도 가드, **도메인 불변식(표 합계 산술 검산 · 처방전 용량/단위 이상 탐지)**—을 통해 `auto_accept` vs `human_review`(우선순위·사유 포함)를 자동 판정합니다.
+- **다중 백엔드 OCR 및 2단계 VLM 에스컬레이션**: `auto` 체인으로 macOS Apple Vision(`ocrmac`) → Tesseract(병렬 0/90/180/270° 자동 회전 + TSV 단어 신뢰도) → Surya → VLM(OpenAI 또는 `--ocr-vlm-base-url` 로컬 MLX-VLM / vLLM / Ollama)을 지원합니다.
+- **반복 품질 루프 및 결함 페이지 타겟 재파싱**: `parse -> evaluate -> inspect -> route -> repair` 루프와 점수·일관성 하락 시 자동 롤백, 그리고 문제 페이지만 선별해 재파싱하는 2단계 복구([page_reparse.py](src/parsing_agent/page_reparse.py))를 제공합니다.
+- **구조화 Document IR · 그림 크롭 · 콘텐츠 해시 캐시**: `(page, bbox, parent_heading_id)` 좌표 근거와 표 `header_numeric_pairs`가 담긴 `<문서>.ir.json`([document_ir.py](src/parsing_agent/document_ir.py)), PDF 그림/차트 자동 크롭(`figures/`, [figures.py](src/parsing_agent/figures.py)), `--workers` 멀티파일 병렬 처리, SHA-256 `--cache`([cache.py](src/parsing_agent/cache.py), 재실행 **73~128배 가속**)를 지원합니다.
+- **교차 파서 융합 및 PDF 북마크(TOC) 복원**: `fast-pdf`, `opendataloader-pdf`, `layout-first-pdf`, 선택적 `docling` 후보를 융합하고 문서 목차 트리로 누락 헤딩을 복구합니다.
+- **통합 다중 포맷 및 키리스(Keyless) 모드**: PDF, `.docx`, `.pptx`, `.xlsx`, `.odt`, `.csv`, `.html`, `.json`, `.yaml`, `.xml`, 이미지 파일을 API 키 없이 오프라인으로 처리하며, 필요 시 LLM/VLM 수리로 승격할 수 있습니다.
 
 ## 동작 방식 및 수리 전략
 
@@ -90,13 +90,14 @@ graph TB
 
 | 레이어 | 선택 | 역할 |
 |---|---|---|
-| 오케스트레이션 | LangGraph | 6개 노드 상태 머신, 조건부 엣지 루프, `TypedDict` 계약 |
-| LLM 호출 | OpenAI 호환 REST (`urllib`) | judge·텍스트 수리·비전 호출을 `_call_with_retry` 단일 경로로 통합 및 비용 집계 |
-| PDF 처리 | PyMuPDF | 페이지 렌더링, 괘선 표 감지, TEDS-lite 기준 그리드 추출, crop |
-| 파서 풀 | `opendataloader-pdf`, layout-first PyMuPDF, `docling`(옵션) | 어댑터 레지스트리 기반 교차 파서 융합 |
-| OCR | Surya (subprocess) | 스캔 페이지용 선택 경로 (fail-open) |
+| 오케스트레이션 | LangGraph | 6개 노드 상태 머신, 조건부 엣지 루프, 롤백 가드, `TypedDict` 계약 |
+| LLM / VLM 호출 | OpenAI 호환 REST (`urllib`) | judge·텍스트 수리·표 비전·VLM OCR 통합 호출 및 비용 집계 (클라우드 및 로컬 `--ocr-vlm-base-url`) |
+| PDF 처리 | PyMuPDF 단일 패스 컨텍스트 (`pdf_context.py`) | 텍스트/선분 공유 추출, BFS 벡터 병합표, TEDS-lite 그리드, 그림 크롭, crop |
+| 파서 풀 | `fast-pdf`, `opendataloader-pdf`, `layout-first-pdf`, `docling`(옵션) | 어댑터 레지스트리 기반 교차 파서 융합 및 결함 페이지 재파싱 |
+| 검증 및 IR | `verification.py`, `invariants.py`, `document_ir.py`, `cache.py` | 13개 일관성·불변식 검증, HITL 게이트, bbox 근거 IR, SHA-256 캐시 |
+| OCR | `auto` (`apple-vision` / `tesseract` / `surya` / `vlm`) | 0/90/180/270° 자동 회전, 단어 신뢰도 집계, 저신뢰 VLM 에스컬레이션 |
 | 트레이싱 | LangSmith | 문서 원문 없이 노드 입출력 구조화 요약만 기록 |
-| 테스트 | `pytest`, `uv`, GitHub Actions | API 키 없이 모킹 기반으로 실행 |
+| 테스트 | `pytest` (326개), `uv`, GitHub Actions | API 키 없이 오프라인 실행 |
 
 ## 벤치마크
 
@@ -167,6 +168,21 @@ graph TB
 5. 한국어 그림표 OCR (`mac-ocr`): macOS 환경에서 Apple Vision(`ocrmac`) 백엔드로 깨짐 해소.
 6. 벡터 다이어그램 판정: 흐름도(`Figure`)는 표로 강제 변환하지 않도록 종결.
 
+### 6. 고속 네이티브 엔진 · 일관성 검증 · 다중 OCR · 캐시 벤치마크
+
+[benchmarks/run_four_criteria_eval.py](benchmarks/run_four_criteria_eval.py)([결과 JSON](benchmarks/results/four_criteria_results.json)) 기준으로 GT PDF 6종, 100페이지 스트레스 PDF, 오탐 함정 5종, 공개 실문서 PDF 4종, 처방전 이미지 3종을 Apple M5 키리스 환경에서 실측한 결과입니다.
+
+| 평가 스위트 / 시나리오 | 개선 전 | 개선 후 | 개선 폭 / 결과 |
+|---|---:|---:|---|
+| GT PDF 6종 (합계 / 중앙값) | `2.052s` / `0.71s` | **`0.097s` / `15.1ms`** | **21.2배 가속**, CER/WER `0.0000`, TEDS `1.0000`, Heading F1 `0.7694 -> 0.9333` |
+| 100페이지 스트레스 PDF | `10.471s` | **`0.302s`** | **34.7배 가속** (Document IR 생성 포함) |
+| 결함 / 오탐 함정 5종 | 오탐 `100%` | **오탐 `0%`** | HITL 게이트로 **오탐 100% 차단** |
+| 실제 공개 PDF 4종 (한/영) | `0.700~0.896` | **`0.904~0.942`** | 다중페이지 표 병합, 2단 순서, 그림 크롭, `--cache` 재실행 **73~128배 가속** (`3.8~13.7ms`) |
+| 270° 회전 한·영 인쇄 처방전 (`apple-vision` vs `tesseract`) | `4.47s`, `30mg->30078` *(불변식 적발)* | **`0.57s`**, 신뢰도 `100%`, **오타 0개** | **7.8배 가속** (`auto_accept`); Tesseract 용량 오인식은 `clinical_dosage_invariant_violation`으로 차단 |
+| 실제 손글씨 처방전 사진 2종 (Wikimedia) | 미지원 오류 | **`1.62~1.92s`** | 저신뢰 감지 후 **`human_review` (`priority=high`)** 안전 격리 (VLM/API 키 설정 시 자동 에스컬레이션) |
+
+4대 기준 벤치마크 재현: `uv run python benchmarks/run_four_criteria_eval.py`
+
 ## 빠른 예시 및 포맷 지원
 
 ```console
@@ -213,14 +229,21 @@ Python 3.11+와 [uv](https://docs.astral.sh/uv/)가 필요합니다.
 ```bash
 git clone https://github.com/chaeminyoon/Parse-Everything
 cd Parse-Everything
-uv sync
+uv sync --extra dev
+# macOS에서 Apple Vision Neural Engine OCR 활성화:
+uv sync --extra dev --extra mac-ocr
 
 export OPENAI_API_KEY=sk-...   # 선택. 미설정 시 키리스 결정적 모드로 실행
 uv run parsing-agent 문서.pdf --output-dir outputs/run-1
-uv run pytest
+# 멀티파일 병렬 처리 + SHA-256 콘텐츠 해시 캐시:
+uv run parsing-agent docs/*.pdf --workers 4 --cache
+# 이미지·처방전 OCR (이미지 입력 시 OCR 자동 활성; 선택적 로컬 VLM 서버 연결):
+uv run --extra mac-ocr parsing-agent photo.jpg --ocr-vlm-base-url http://localhost:8000/v1
+
+uv run --extra dev pytest
 ```
 
-문서마다 `<문서>.md`와 `<문서>.json`(점수 궤적, 진단 이슈, 수리 계획, 스킵 사유, 롤백 이벤트, 비전 거부 사유, 토큰 사용량)을 출력합니다. 비-PDF 구조화 포맷은 마크다운 장식을 제거한 콘텐츠 기준으로 평가(`PARSING_AGENT_STRUCTURED_CONTENT_EVALUATION_ENABLED`, 기본 활성)하므로 헤딩·표 복원이 감점으로 이어지지 않습니다.
+문서마다 `<문서>.md`, `<문서>.ir.json`(bbox 근거 Document IR 및 표 `header_numeric_pairs`), `<문서>.json`(점수 궤적, 일관성·불변식 검증, `human_review_decision`, 수리 계획, 롤백 이벤트, 토큰 사용량), 그리고 `figures/` 크롭 이미지를 출력합니다. 비-PDF 구조화 포맷은 마크다운 장식을 제거한 콘텐츠 기준으로 평가(`PARSING_AGENT_STRUCTURED_CONTENT_EVALUATION_ENABLED`, 기본 활성)하므로 헤딩·표 복원이 감점으로 이어지지 않습니다.
 
 ## 한계와 주의사항
 
@@ -233,17 +256,20 @@ uv run pytest
 
 ```text
 src/parsing_agent/
-├── cli.py / config.py             # CLI 진입점 및 PARSING_AGENT_* 설정
-├── workflow.py / workflow_state.py # LangGraph 상태 머신, 롤백, 타입 계약
-├── parsers.py / borderless_tables.py / docling_parser.py / fusion.py # 파서 어댑터 및 융합
-├── format_parsers.py / ocr.py     # OOXML/SpreadsheetML/웹/데이터 어댑터 및 Surya OCR
-├── evaluation.py / judge.py / table_metrics.py / toc.py # 결정적·VLM judge 및 TOC 복원
+├── cli.py / config.py / cache.py  # CLI 진입점, PARSING_AGENT_* 설정 및 SHA-256 캐시
+├── workflow.py / workflow_state.py # LangGraph 상태 머신, 롤백, 배치, 타입 계약
+├── pdf_context.py / fast_vector_tables.py # 단일 패스 PyMuPDF 컨텍스트 및 BFS 벡터 표
+├── parsers.py / borderless_tables.py / docling_parser.py / fusion.py / page_reparse.py
+├── format_parsers.py / ocr.py     # 오피스/웹/데이터 어댑터 및 다중 OCR (Vision/Tesseract/Surya/VLM)
+├── evaluation.py / verification.py / invariants.py / judge.py / table_metrics.py / toc.py
+├── document_ir.py / figures.py    # 좌표 근거 Document IR (<문서>.ir.json) 및 그림 크롭
 ├── repair.py / llm_repair.py / visual_repair.py / visual_tasks.py / visual_tables.py
 └── reporting.py / tracing.py / llm_usage.py / monitoring.py / filetype.py / textutil.py
 benchmarks/   golden/   tests/   docs/EXAMPLES.ko.md
 ```
 
-- [x] PDF, `.docx`, `.pptx`, `.xlsx`, `.odt`, `.csv`, `.html`, `.json`, `.yaml`, `.xml` 및 Surya OCR 이미지 파싱 지원
+- [x] 고속 네이티브 PDF 엔진(`fast-pdf`), 오피스/웹/데이터 다중 포맷 및 다중 백엔드 OCR(`apple-vision`, `tesseract`, `surya`, `vlm`)
+- [x] 결정적 일관성 검증, 도메인 불변식(표 합계·처방전 용량), HITL 게이트, Document IR 및 콘텐츠 해시 캐시
 
 ## 라이선스
 

@@ -11,6 +11,11 @@ docling은 무거운 옵셔널 의존성(`uv sync --extra bench-docling`)이다.
 from __future__ import annotations
 
 import sys
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import threading
+
+import fitz
 
 from parsing_agent.config import WorkflowConfig
 from parsing_agent.filetype import is_pdf_source
@@ -24,6 +29,10 @@ except ImportError:  # pragma: no cover - 옵셔널 의존성 가드
 
 # DocumentConverter는 모델 로딩이 비싸므로 프로세스당 한 번만 만든다.
 _converter = None
+_docling_lock = threading.Lock()
+# 변환된 DoclingDocument 공유 캐시 — 파서 어댑터와 기준 그리드 추출이
+# 같은 PDF를 두 번 딥러닝 추론하지 않도록 통합한다.
+_document_cache: dict[tuple[str, tuple[int, ...] | None], object] = {}
 
 
 def docling_available() -> bool:
@@ -51,20 +60,74 @@ def _pdf_format_options():
 def _get_converter():
     global _converter
     if _converter is None and DocumentConverter is not None:
-        format_options = _pdf_format_options()
-        _converter = DocumentConverter(format_options=format_options) if format_options else DocumentConverter()
+        with _docling_lock:
+            if _converter is None and DocumentConverter is not None:
+                format_options = _pdf_format_options()
+                _converter = DocumentConverter(format_options=format_options) if format_options else DocumentConverter()
     return _converter
+
+
+def _convert_cached_document(path: Path | str, page_numbers: list[int] | None = None):
+    """Convert a PDF (or only selected 1-based heavy pages) with shared caching."""
+    key_pages = tuple(sorted(set(page_numbers))) if page_numbers else None
+    cache_key = (str(path), key_pages)
+    if cache_key in _document_cache:
+        return _document_cache[cache_key]
+    converter = _get_converter()
+    if converter is None:
+        return None
+    if key_pages is None:
+        doc = converter.convert(str(path)).document
+    else:
+        # Extract only heavy/uncertain pages into a lightweight subset PDF so
+        # Docling never wastes time running layout models on clean fast pages.
+        with TemporaryDirectory(prefix="docling-subset-") as tmp_dir:
+            subset_path = Path(tmp_dir) / "subset.pdf"
+            with fitz.open(path) as src_doc:
+                subset_doc = fitz.open()
+                try:
+                    for page_num in key_pages:
+                        if 1 <= page_num <= src_doc.page_count:
+                            subset_doc.insert_pdf(src_doc, from_page=page_num - 1, to_page=page_num - 1)
+                    if subset_doc.page_count == 0:
+                        return None
+                    subset_doc.save(subset_path)
+                finally:
+                    subset_doc.close()
+            doc = converter.convert(str(subset_path)).document
+    _document_cache[cache_key] = doc
+    return doc
+
+
+def clear_docling_cache(path: Path | str | None = None) -> None:
+    """Clear shared Docling document and grid caches."""
+    if path is None:
+        _document_cache.clear()
+        _grid_cache.clear()
+        return
+    key_str = str(path)
+    for k in [k for k in _document_cache if k[0] == key_str]:
+        del _document_cache[k]
+    _grid_cache.pop(key_str, None)
 
 
 class DoclingPdfParserAdapter(ParserAdapter):
     name = "docling-pdf"
 
-    def parse(self, source: DocumentSource, config: WorkflowConfig) -> list[ParseCandidate]:
+    def parse(
+        self,
+        source: DocumentSource,
+        config: WorkflowConfig,
+        *,
+        page_numbers: list[int] | None = None,
+    ) -> list[ParseCandidate]:
         if not is_pdf_source(source) or not docling_available():
             return []
-        converter = _get_converter()
         try:
-            markdown = converter.convert(str(source.path)).document.export_to_markdown()
+            document = _convert_cached_document(source.path, page_numbers=page_numbers)
+            if document is None:
+                return []
+            markdown = document.export_to_markdown()
         except Exception:  # noqa: BLE001 - 옵셔널 엔진의 실패는 후보 하나가 빠질 뿐이다
             return []
         if not markdown.strip():
@@ -74,7 +137,11 @@ class DoclingPdfParserAdapter(ParserAdapter):
                 parser_name=self.name,
                 content=markdown,
                 format_name=config.output_format,
-                metadata={"media_type": source.media_type, "engine": "docling"},
+                metadata={
+                    "media_type": source.media_type,
+                    "engine": "docling",
+                    "converted_pages": list(page_numbers) if page_numbers else "all",
+                },
                 source_path=source.path,
             )
         ]
@@ -102,7 +169,10 @@ def docling_reference_grids(path) -> list[list[list[str]]]:
     grids: list[list[list[str]]] = []
     if docling_available():
         try:
-            document = _get_converter().convert(key).document
+            document = _convert_cached_document(key)
+            if document is None:
+                _grid_cache[key] = grids
+                return grids
             for table in document.tables:
                 frame = table.export_to_dataframe(document)
                 rows: list[list[str]] = []

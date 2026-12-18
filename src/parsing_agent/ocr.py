@@ -1,16 +1,47 @@
 from __future__ import annotations
 
+import base64
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
+from functools import lru_cache
 from html.parser import HTMLParser
+import importlib.util
 import json
+import os
 from pathlib import Path
+import re
 import shutil
+import statistics
 import subprocess
-from time import perf_counter
+from tempfile import TemporaryDirectory
+from time import monotonic, perf_counter
 from typing import Any
+from urllib import request
 
 from parsing_agent.config import WorkflowConfig
 from parsing_agent.filetype import is_image, is_pdf
+from parsing_agent.llm_usage import record_llm_call
+
+SUPPORTED_OCR_PROVIDERS = frozenset({"auto", "apple-vision", "tesseract", "surya", "vlm"})
+
+_HANGUL_RE = re.compile(r"[\uac00-\ud7a3]")
+_LATIN_RE = re.compile(r"[A-Za-z]")
+_ALNUM_RE = re.compile(r"[0-9A-Za-z\uac00-\ud7a3]")
+
+_VLM_OCR_SYSTEM_PROMPT = """You are a high-accuracy document OCR transcription engine.
+Return strict JSON with this schema:
+{
+  "markdown": "full transcribed document in clean Markdown",
+  "confidence": 0.0,
+  "illegible_count": 0,
+  "notes": ["short note"]
+}
+Rules:
+- Transcribe all legible text, headers, labels, numbers, dates, units, and dosages accurately.
+- Render tables as valid Markdown tables preserving headers and numeric columns.
+- NEVER guess, invent, or hallucinate unreadable handwriting or blurred text; mark genuinely unreadable spans as [illegible] and increment illegible_count for each span.
+- Set confidence between 0.0 and 1.0 reflecting actual legibility of the entire image.
+- Do not include prose outside the JSON object."""
 
 
 @dataclass(slots=True)
@@ -114,10 +145,9 @@ def should_run_ocr(
 ) -> bool:
     if not config.ocr_enabled:
         return False
-    if config.ocr_provider.strip().lower() != "surya":
+    if config.ocr_provider.strip().lower() not in SUPPORTED_OCR_PROVIDERS:
         return False
     # 이미지 입력은 OCR이 유일한 텍스트 경로이므로 길이 기준 없이 항상 실행한다.
-    # (surya CLI는 이미지 입력을 그대로 받는다.)
     if is_image(media_type, path):
         return True
     if not is_pdf(media_type, path):
@@ -134,23 +164,1052 @@ def run_ocr(
     extracted_text: str | None = None,
 ) -> OcrResult:
     provider = config.ocr_provider.strip().lower()
-    if provider != "surya":
+    if provider == "surya":
+        return run_surya_ocr(
+            input_path=input_path,
+            output_dir=output_dir,
+            config=config,
+            page_count=page_count,
+            extracted_text=extracted_text,
+        )
+    if provider == "tesseract":
+        return run_tesseract_ocr(
+            input_path=input_path,
+            output_dir=output_dir,
+            config=config,
+            page_count=page_count,
+            extracted_text=extracted_text,
+        )
+    if provider == "apple-vision":
+        return run_apple_vision_ocr(
+            input_path=input_path,
+            output_dir=output_dir,
+            config=config,
+            page_count=page_count,
+            extracted_text=extracted_text,
+        )
+    if provider == "vlm":
+        return run_vlm_ocr(
+            input_path=input_path,
+            output_dir=output_dir,
+            config=config,
+            page_count=page_count,
+            extracted_text=extracted_text,
+        )
+    if provider == "auto":
+        return _run_auto_ocr(
+            input_path=input_path,
+            output_dir=output_dir,
+            config=config,
+            page_count=page_count,
+            extracted_text=extracted_text,
+        )
+    return OcrResult(
+        applied=False,
+        provider=provider,
+        metadata={
+            "applied": False,
+            "provider": provider,
+            "reason": "unsupported_provider",
+        },
+    )
+
+
+def _run_auto_ocr(
+    *,
+    input_path: Path,
+    output_dir: Path,
+    config: WorkflowConfig,
+    page_count: int | None = None,
+    extracted_text: str | None = None,
+) -> OcrResult:
+    """Try available local OCR backends in priority order, escalating to VLM if low confidence."""
+    attempts: list[dict[str, Any]] = []
+    local_result: OcrResult | None = None
+
+    local_candidates: list[tuple[str, bool]] = [
+        ("apple-vision", _is_ocrmac_available()),
+        ("tesseract", shutil.which(config.ocr_tesseract_command) is not None),
+        ("surya", shutil.which(config.ocr_command) is not None),
+    ]
+
+    for backend_name, available in local_candidates:
+        if not available:
+            continue
+        if backend_name == "apple-vision":
+            result = run_apple_vision_ocr(
+                input_path=input_path,
+                output_dir=output_dir,
+                config=config,
+                page_count=page_count,
+                extracted_text=extracted_text,
+            )
+        elif backend_name == "tesseract":
+            result = run_tesseract_ocr(
+                input_path=input_path,
+                output_dir=output_dir,
+                config=config,
+                page_count=page_count,
+                extracted_text=extracted_text,
+            )
+        else:
+            result = run_surya_ocr(
+                input_path=input_path,
+                output_dir=output_dir,
+                config=config,
+                page_count=page_count,
+                extracted_text=extracted_text,
+            )
+        attempts.append(
+            {
+                "provider": backend_name,
+                "applied": result.applied,
+                "ocr_mean_confidence": result.metadata.get("ocr_mean_confidence"),
+                "error": result.metadata.get("error"),
+            }
+        )
+        if result.applied and (result.text or "").strip():
+            local_result = result
+            break
+
+    needs_vlm = False
+    if local_result is None:
+        needs_vlm = True
+    else:
+        conf = local_result.metadata.get("ocr_mean_confidence")
+        low_ratio = local_result.metadata.get("ocr_low_confidence_word_ratio")
+        if isinstance(conf, (int, float)) and float(conf) < config.ocr_min_confidence:
+            needs_vlm = True
+        if isinstance(low_ratio, (int, float)) and float(low_ratio) > config.ocr_max_low_conf_word_ratio:
+            needs_vlm = True
+
+    if needs_vlm and config.ocr_vlm_escalation_enabled:
+        has_vlm_endpoint = bool(config.judge_api_key or config.ocr_vlm_base_url)
+        if has_vlm_endpoint:
+            rotation = int(local_result.metadata.get("ocr_rotation_degrees", 0)) if local_result else 0
+            vlm_result = run_vlm_ocr(
+                input_path=input_path,
+                output_dir=output_dir,
+                config=config,
+                page_count=page_count,
+                extracted_text=extracted_text,
+                rotation_degrees=rotation,
+            )
+            attempts.append(
+                {
+                    "provider": "vlm",
+                    "applied": vlm_result.applied,
+                    "ocr_mean_confidence": vlm_result.metadata.get("ocr_mean_confidence"),
+                    "error": vlm_result.metadata.get("error"),
+                }
+            )
+            if vlm_result.applied and (vlm_result.text or "").strip():
+                vlm_result.metadata["auto_attempts"] = attempts
+                if local_result is not None:
+                    vlm_result.metadata["escalated_from"] = local_result.provider
+                    vlm_result.metadata["local_ocr_mean_confidence"] = local_result.metadata.get(
+                        "ocr_mean_confidence"
+                    )
+                return vlm_result
+        elif local_result is not None:
+            local_result.metadata["vlm_escalation_recommended"] = True
+            local_result.metadata["vlm_escalation_skipped_reason"] = "missing_api_key_or_local_vlm_url"
+
+    if local_result is not None:
+        local_result.metadata["auto_attempts"] = attempts
+        return local_result
+
+    message = "No available OCR backend succeeded (checked apple-vision, tesseract, surya, vlm)."
+    if not config.ocr_fail_open:
+        raise RuntimeError(message)
+    return OcrResult(
+        applied=False,
+        provider="auto",
+        metadata={
+            "applied": False,
+            "provider": "auto",
+            "reason": "no_backend_available",
+            "error": message,
+            "auto_attempts": attempts,
+            "input_text_characters": len(extracted_text or ""),
+            "page_count": page_count,
+        },
+    )
+
+
+def _is_ocrmac_available() -> bool:
+    return importlib.util.find_spec("ocrmac") is not None
+
+
+@lru_cache(maxsize=8)
+def available_tesseract_languages(tesseract_cmd: str = "tesseract") -> frozenset[str]:
+    if shutil.which(tesseract_cmd) is None:
+        return frozenset()
+    try:
+        completed = subprocess.run(
+            [tesseract_cmd, "--list-langs"],
+            check=False,
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+        if completed.returncode != 0:
+            return frozenset()
+        langs: set[str] = set()
+        for line in completed.stdout.splitlines():
+            token = line.strip()
+            if not token or token.lower().startswith("list of available"):
+                continue
+            langs.add(token)
+        return frozenset(langs)
+    except Exception:
+        return frozenset()
+
+
+def _resolve_tesseract_languages(requested: str, tesseract_cmd: str) -> str:
+    installed = available_tesseract_languages(tesseract_cmd)
+    if not installed:
+        return requested or "eng"
+    parts = [part.strip() for part in requested.split("+") if part.strip()]
+    kept = [part for part in parts if part in installed]
+    if kept:
+        return "+".join(kept)
+    if "eng" in installed:
+        return "eng"
+    return sorted(installed)[0]
+
+
+def parse_tesseract_tsv(tsv_text: str) -> dict[str, Any]:
+    """Parse Tesseract TSV output into structured text and word-level confidence statistics."""
+    lines = tsv_text.splitlines()
+    if not lines:
+        return {
+            "text": "",
+            "word_count": 0,
+            "block_count": 0,
+            "mean_confidence": 0.0,
+            "median_confidence": 0.0,
+            "low_confidence_word_ratio": 1.0,
+            "alnum_ratio": 0.0,
+            "hangul_high_conf_chars": 0,
+            "latin_high_conf_chars": 0,
+            "orientation_score": 0.0,
+            "words": [],
+        }
+
+    header = lines[0].split("\t")
+    idx = {name: i for i, name in enumerate(header)}
+    required = ("level", "block_num", "par_num", "line_num", "conf", "text")
+    if not all(col in idx for col in required):
+        return {
+            "text": "",
+            "word_count": 0,
+            "block_count": 0,
+            "mean_confidence": 0.0,
+            "median_confidence": 0.0,
+            "low_confidence_word_ratio": 1.0,
+            "alnum_ratio": 0.0,
+            "hangul_high_conf_chars": 0,
+            "latin_high_conf_chars": 0,
+            "orientation_score": 0.0,
+            "words": [],
+        }
+
+    paragraphs: dict[tuple[int, int], dict[int, list[str]]] = {}
+    confidences: list[float] = []
+    words_out: list[dict[str, Any]] = []
+    alnum_chars = 0
+    non_space_chars = 0
+    hangul_high_conf = 0
+    latin_high_conf = 0
+    orientation_score = 0.0
+
+    for raw_line in lines[1:]:
+        cols = raw_line.split("\t")
+        if len(cols) <= idx["text"]:
+            continue
+        if cols[idx["level"]] != "5":
+            continue
+        word = cols[idx["text"]].strip()
+        if not word:
+            continue
+        try:
+            conf_raw = float(cols[idx["conf"]])
+        except ValueError:
+            continue
+        if conf_raw < 0:
+            continue
+        try:
+            block_num = int(cols[idx["block_num"]])
+            par_num = int(cols[idx["par_num"]])
+            line_num = int(cols[idx["line_num"]])
+        except ValueError:
+            block_num, par_num, line_num = 1, 1, 1
+
+        conf_norm = max(0.0, min(1.0, conf_raw / 100.0))
+        confidences.append(conf_norm)
+        paragraphs.setdefault((block_num, par_num), {}).setdefault(line_num, []).append(word)
+
+        alnum_in_word = len(_ALNUM_RE.findall(word))
+        alnum_chars += alnum_in_word
+        non_space_chars += len(word)
+        if conf_raw >= 60.0:
+            hangul_high_conf += len(_HANGUL_RE.findall(word))
+            latin_high_conf += len(_LATIN_RE.findall(word))
+        if conf_raw >= 30.0 and alnum_in_word >= 2:
+            orientation_score += conf_norm * min(alnum_in_word, 10)
+
+        word_entry: dict[str, Any] = {"text": word, "conf": round(conf_norm, 4)}
+        if all(k in idx for k in ("left", "top", "width", "height")) and len(cols) > idx["height"]:
+            try:
+                word_entry["bbox"] = [
+                    int(cols[idx["left"]]),
+                    int(cols[idx["top"]]),
+                    int(cols[idx["width"]]),
+                    int(cols[idx["height"]]),
+                ]
+            except ValueError:
+                pass
+        words_out.append(word_entry)
+
+    paragraph_texts: list[str] = []
+    for key in sorted(paragraphs):
+        line_map = paragraphs[key]
+        joined_lines = [" ".join(line_map[ln]) for ln in sorted(line_map) if line_map[ln]]
+        if joined_lines:
+            paragraph_texts.append("\n".join(joined_lines))
+
+    text = _normalize_text("\n\n".join(paragraph_texts))
+    word_count = len(confidences)
+    mean_conf = (sum(confidences) / word_count) if word_count else 0.0
+    median_conf = statistics.median(confidences) if word_count else 0.0
+    low_conf_ratio = (sum(1 for c in confidences if c < 0.60) / word_count) if word_count else 1.0
+    alnum_ratio = (alnum_chars / non_space_chars) if non_space_chars else 0.0
+
+    return {
+        "text": text,
+        "word_count": word_count,
+        "block_count": len(paragraph_texts),
+        "mean_confidence": round(mean_conf, 4),
+        "median_confidence": round(median_conf, 4),
+        "low_confidence_word_ratio": round(low_conf_ratio, 4),
+        "alnum_ratio": round(alnum_ratio, 4),
+        "hangul_high_conf_chars": hangul_high_conf,
+        "latin_high_conf_chars": latin_high_conf,
+        "orientation_score": round(orientation_score, 3),
+        "words": words_out,
+    }
+
+
+def _render_image_variant(
+    input_path: Path,
+    dest_path: Path,
+    *,
+    rotation_degrees: int = 0,
+    max_dimension: int = 2400,
+) -> tuple[int, int]:
+    """Render an image via PyMuPDF with optional clockwise rotation and downscaling (zero PIL dep)."""
+    import fitz
+
+    from parsing_agent.pdf_context import _FITZ_LOCK
+
+    with _FITZ_LOCK:
+        with fitz.open(str(input_path)) as doc:
+            page = doc[0]
+            w = float(page.rect.width)
+            h = float(page.rect.height)
+            longest = max(w, h, 1.0)
+            scale = min(1.0, float(max_dimension) / longest) if max_dimension > 0 else 1.0
+            matrix = fitz.Matrix(scale, scale)
+            if rotation_degrees % 360 != 0:
+                matrix = matrix.prerotate(rotation_degrees % 360)
+            pix = page.get_pixmap(matrix=matrix, alpha=False)
+            pix.save(str(dest_path))
+            return int(pix.width), int(pix.height)
+
+
+def _run_tesseract_tsv(
+    image_path: Path,
+    *,
+    tesseract_cmd: str,
+    languages: str,
+    timeout_seconds: int,
+    single_thread: bool = False,
+) -> dict[str, Any]:
+    env = dict(os.environ)
+    if single_thread:
+        env["OMP_THREAD_LIMIT"] = "1"
+    completed = subprocess.run(
+        [tesseract_cmd, str(image_path), "stdout", "-l", languages, "--psm", "6", "tsv"],
+        check=False,
+        capture_output=True,
+        text=True,
+        timeout=timeout_seconds,
+        env=env,
+    )
+    if completed.returncode != 0:
+        raise RuntimeError(_preview(completed.stderr or completed.stdout or "Tesseract OCR failed."))
+    return parse_tesseract_tsv(completed.stdout)
+
+
+def _detect_best_image_orientation(
+    input_path: Path,
+    *,
+    tesseract_cmd: str,
+    languages: str,
+    timeout_seconds: int,
+) -> tuple[int, dict[str, Any]]:
+    """Probe downscaled 0/90/180/270° variants to detect upside-down or sideways photos rapidly."""
+    probe_timeout = max(10, min(timeout_seconds, 45))
+    with TemporaryDirectory(prefix="parsing_agent_orient_") as tmp_dir:
+        tmp = Path(tmp_dir)
+        probe_0 = tmp / "rot_0.png"
+        _render_image_variant(input_path, probe_0, rotation_degrees=0, max_dimension=900)
+        stats_0 = _run_tesseract_tsv(
+            probe_0,
+            tesseract_cmd=tesseract_cmd,
+            languages=languages,
+            timeout_seconds=probe_timeout,
+            single_thread=False,
+        )
+        # Fast-path: upright crisp image -> skip testing rotated orientations
+        if (
+            stats_0["word_count"] >= 12
+            and stats_0["mean_confidence"] >= 0.85
+            and stats_0["alnum_ratio"] >= 0.65
+        ):
+            return 0, stats_0
+
+        # Prepare remaining 3 rotated probes under fitz lock, then OCR them in parallel
+        other_paths: list[tuple[int, Path]] = []
+        for angle in (90, 180, 270):
+            target = tmp / f"rot_{angle}.png"
+            _render_image_variant(input_path, target, rotation_degrees=angle, max_dimension=900)
+            other_paths.append((angle, target))
+
+        results: dict[int, dict[str, Any]] = {0: stats_0}
+
+        def _probe(item: tuple[int, Path]) -> tuple[int, dict[str, Any]]:
+            ang, path = item
+            try:
+                return ang, _run_tesseract_tsv(
+                    path,
+                    tesseract_cmd=tesseract_cmd,
+                    languages=languages,
+                    timeout_seconds=probe_timeout,
+                    single_thread=True,
+                )
+            except Exception:
+                return ang, parse_tesseract_tsv("")
+
+        with ThreadPoolExecutor(max_workers=3) as pool:
+            for ang, st in pool.map(_probe, other_paths):
+                results[ang] = st
+
+    best_angle = max(
+        results.keys(),
+        key=lambda ang: (
+            results[ang]["orientation_score"],
+            results[ang]["mean_confidence"],
+            results[ang]["word_count"],
+        ),
+    )
+    return best_angle, results[best_angle]
+
+
+def _choose_effective_languages(requested_langs: str, probe_stats: dict[str, Any] | None) -> str:
+    """Avoid Hangul hallucinations on pure-Latin handwriting when kor+eng is requested."""
+    if not probe_stats:
+        return requested_langs
+    parts = [p.strip() for p in requested_langs.split("+") if p.strip()]
+    if "kor" in parts and "eng" in parts:
+        if probe_stats.get("hangul_high_conf_chars", 0) == 0 and probe_stats.get("latin_high_conf_chars", 0) >= 12:
+            return "eng"
+    return requested_langs
+
+
+def run_tesseract_ocr(
+    *,
+    input_path: Path,
+    output_dir: Path,
+    config: WorkflowConfig,
+    page_count: int | None = None,
+    extracted_text: str | None = None,
+) -> OcrResult:
+    started = perf_counter()
+    output_dir.mkdir(parents=True, exist_ok=True)
+    tesseract_cmd = config.ocr_tesseract_command
+
+    if shutil.which(tesseract_cmd) is None:
+        message = f"Tesseract executable '{tesseract_cmd}' was not found on PATH."
+        if not config.ocr_fail_open:
+            raise RuntimeError(message)
         return OcrResult(
             applied=False,
-            provider=provider,
+            provider="tesseract",
             metadata={
                 "applied": False,
-                "provider": provider,
-                "reason": "unsupported_provider",
+                "provider": "tesseract",
+                "error": message,
+                "elapsed_ms": _elapsed_ms(started),
+                "input_text_characters": len(extracted_text or ""),
+                "page_count": page_count,
             },
         )
-    return run_surya_ocr(
-        input_path=input_path,
-        output_dir=output_dir,
-        config=config,
-        page_count=page_count,
-        extracted_text=extracted_text,
+
+    try:
+        resolved_langs = _resolve_tesseract_languages(config.ocr_languages, tesseract_cmd)
+        rotation_degrees = 0
+
+        if is_pdf("", input_path):
+            import fitz
+
+            from parsing_agent.pdf_context import _FITZ_LOCK
+
+            page_texts: list[str] = []
+            all_words: list[dict[str, Any]] = []
+            all_confs: list[float] = []
+            total_blocks = 0
+            with TemporaryDirectory(prefix="parsing_agent_pdf_ocr_") as tmp_dir:
+                tmp = Path(tmp_dir)
+                rendered_pages: list[tuple[int, Path]] = []
+                with _FITZ_LOCK:
+                    with fitz.open(str(input_path)) as doc:
+                        max_pages = min(doc.page_count, 40)
+                        mat = fitz.Matrix(200.0 / 72.0, 200.0 / 72.0)
+                        for idx in range(max_pages):
+                            img_path = tmp / f"page_{idx + 1}.png"
+                            doc[idx].get_pixmap(matrix=mat, alpha=False).save(str(img_path))
+                            rendered_pages.append((idx + 1, img_path))
+                for p_no, img_path in rendered_pages:
+                    st = _run_tesseract_tsv(
+                        img_path,
+                        tesseract_cmd=tesseract_cmd,
+                        languages=resolved_langs,
+                        timeout_seconds=config.ocr_timeout_seconds,
+                    )
+                    if st["text"]:
+                        page_texts.append(f"<!-- page {p_no} -->\n\n{st['text']}")
+                    total_blocks += st["block_count"]
+                    all_words.extend(st["words"])
+                    all_confs.extend(w["conf"] for w in st["words"])
+            text = "\n\n".join(page_texts).strip()
+            word_count = len(all_confs)
+            mean_conf = round(sum(all_confs) / word_count, 4) if word_count else 0.0
+            median_conf = round(statistics.median(all_confs), 4) if word_count else 0.0
+            low_conf_ratio = (
+                round(sum(1 for c in all_confs if c < 0.60) / word_count, 4) if word_count else 1.0
+            )
+            stats_summary: dict[str, Any] = {
+                "ocr_page_count": len(rendered_pages),
+                "ocr_block_count": total_blocks,
+                "ocr_word_count": word_count,
+                "ocr_mean_confidence": mean_conf,
+                "ocr_median_confidence": median_conf,
+                "ocr_low_confidence_word_ratio": low_conf_ratio,
+                "ocr_rotation_degrees": 0,
+                "ocr_languages": resolved_langs,
+            }
+            raw_payload: dict[str, Any] = {"pages": len(rendered_pages), "words": all_words[:500]}
+        else:
+            probe_stats: dict[str, Any] | None = None
+            if config.ocr_auto_rotate:
+                rotation_degrees, probe_stats = _detect_best_image_orientation(
+                    input_path,
+                    tesseract_cmd=tesseract_cmd,
+                    languages=resolved_langs,
+                    timeout_seconds=config.ocr_timeout_seconds,
+                )
+            effective_langs = _choose_effective_languages(resolved_langs, probe_stats)
+
+            with TemporaryDirectory(prefix="parsing_agent_img_ocr_") as tmp_dir:
+                target_image = input_path
+                if rotation_degrees != 0:
+                    target_image = Path(tmp_dir) / f"rotated_{rotation_degrees}.png"
+                    _render_image_variant(
+                        input_path,
+                        target_image,
+                        rotation_degrees=rotation_degrees,
+                        max_dimension=2400,
+                    )
+                else:
+                    # Downscale ultra-large camera photos (>2400px) to speed up Tesseract & improve LSTM accuracy
+                    try:
+                        import fitz
+                        from parsing_agent.pdf_context import _FITZ_LOCK
+
+                        with _FITZ_LOCK:
+                            with fitz.open(str(input_path)) as doc:
+                                rect = doc[0].rect
+                                needs_resize = max(rect.width, rect.height) > 2400
+                        if needs_resize:
+                            target_image = Path(tmp_dir) / "normalized_0.png"
+                            _render_image_variant(
+                                input_path,
+                                target_image,
+                                rotation_degrees=0,
+                                max_dimension=2400,
+                            )
+                    except Exception:
+                        target_image = input_path
+
+                tsv_stats = _run_tesseract_tsv(
+                    target_image,
+                    tesseract_cmd=tesseract_cmd,
+                    languages=effective_langs,
+                    timeout_seconds=config.ocr_timeout_seconds,
+                )
+
+            text = tsv_stats["text"]
+            stats_summary = {
+                "ocr_page_count": 1,
+                "ocr_block_count": tsv_stats["block_count"],
+                "ocr_word_count": tsv_stats["word_count"],
+                "ocr_mean_confidence": tsv_stats["mean_confidence"],
+                "ocr_median_confidence": tsv_stats["median_confidence"],
+                "ocr_low_confidence_word_ratio": tsv_stats["low_confidence_word_ratio"],
+                "ocr_alnum_ratio": tsv_stats["alnum_ratio"],
+                "ocr_rotation_degrees": rotation_degrees,
+                "ocr_languages": effective_langs,
+            }
+            raw_payload = {
+                "rotation_degrees": rotation_degrees,
+                "languages": effective_langs,
+                "words": tsv_stats["words"][:500],
+            }
+
+        elapsed_ms = _elapsed_ms(started)
+        raw_artifact_path = output_dir / "ocr_raw.json"
+        text_artifact_path = output_dir / "ocr_text.md"
+        summary_artifact_path = output_dir / "ocr_summary.json"
+
+        metadata = {
+            "applied": bool(text.strip()),
+            "provider": "tesseract",
+            "elapsed_ms": elapsed_ms,
+            "input_text_characters": len(extracted_text or ""),
+            "output_text_characters": len(text),
+            "page_count": page_count,
+            **stats_summary,
+        }
+        raw_artifact_path.write_text(json.dumps(raw_payload, ensure_ascii=False, indent=2), encoding="utf-8")
+        text_artifact_path.write_text(text, encoding="utf-8")
+        summary_artifact_path.write_text(json.dumps(metadata, ensure_ascii=False, indent=2), encoding="utf-8")
+
+        return OcrResult(
+            applied=bool(text.strip()),
+            provider="tesseract",
+            text=text,
+            metadata=metadata,
+            artifacts={
+                "ocr_raw": raw_artifact_path,
+                "ocr_text": text_artifact_path,
+                "ocr_summary": summary_artifact_path,
+            },
+        )
+    except Exception as exc:
+        elapsed_ms = _elapsed_ms(started)
+        if not config.ocr_fail_open:
+            raise
+        return OcrResult(
+            applied=False,
+            provider="tesseract",
+            metadata={
+                "applied": False,
+                "provider": "tesseract",
+                "error": _preview(str(exc)),
+                "elapsed_ms": elapsed_ms,
+                "input_text_characters": len(extracted_text or ""),
+                "page_count": page_count,
+            },
+        )
+
+
+def run_apple_vision_ocr(
+    *,
+    input_path: Path,
+    output_dir: Path,
+    config: WorkflowConfig,
+    page_count: int | None = None,
+    extracted_text: str | None = None,
+) -> OcrResult:
+    """Run macOS Apple Vision OCR via optional `ocrmac` package (graceful fail-open if absent)."""
+    started = perf_counter()
+    output_dir.mkdir(parents=True, exist_ok=True)
+    if not _is_ocrmac_available():
+        message = "Apple Vision OCR requires optional 'ocrmac' package on macOS."
+        if not config.ocr_fail_open:
+            raise RuntimeError(message)
+        return OcrResult(
+            applied=False,
+            provider="apple-vision",
+            metadata={
+                "applied": False,
+                "provider": "apple-vision",
+                "reason": "ocrmac_not_installed",
+                "error": message,
+                "elapsed_ms": _elapsed_ms(started),
+                "input_text_characters": len(extracted_text or ""),
+                "page_count": page_count,
+            },
+        )
+
+    try:
+        from ocrmac import ocrmac  # type: ignore[import-not-found]
+
+        def _recognize_single(img_path: Path) -> tuple[list[str], list[float], list[dict[str, Any]]]:
+            annotations = ocrmac.OCR(
+                str(img_path),
+                recognition_level="accurate",
+                language_preference=["ko-KR", "en-US"],
+            ).recognize()
+            # Preserve Apple Vision's native reading order (works cleanly for both upright and 90/270° rotated photos!)
+            lines_out: list[str] = []
+            confs_out: list[float] = []
+            raw_out: list[dict[str, Any]] = []
+            for item in annotations:
+                txt = str(item[0]).strip()
+                if not txt:
+                    continue
+                conf = max(0.0, min(1.0, float(item[1]))) if len(item) >= 2 else 1.0
+                lines_out.append(txt)
+                confs_out.append(conf)
+                entry: dict[str, Any] = {"text": txt, "conf": round(conf, 4)}
+                if len(item) >= 3 and isinstance(item[2], (list, tuple)):
+                    entry["bbox"] = [round(float(v), 4) for v in item[2]]
+                raw_out.append(entry)
+            return lines_out, confs_out, raw_out
+
+        confs: list[float] = []
+        raw_items: list[dict[str, Any]] = []
+        total_lines = 0
+        ocr_pages = 1
+
+        if is_pdf("", input_path):
+            import fitz
+            from parsing_agent.pdf_context import _FITZ_LOCK
+
+            page_texts: list[str] = []
+            with TemporaryDirectory(prefix="parsing_agent_vision_pdf_") as tmp_dir:
+                tmp = Path(tmp_dir)
+                rendered_pages: list[tuple[int, Path]] = []
+                with _FITZ_LOCK:
+                    with fitz.open(str(input_path)) as doc:
+                        max_pages = min(doc.page_count, 40)
+                        mat = fitz.Matrix(200.0 / 72.0, 200.0 / 72.0)
+                        for idx in range(max_pages):
+                            img_path = tmp / f"page_{idx + 1}.png"
+                            doc[idx].get_pixmap(matrix=mat, alpha=False).save(str(img_path))
+                            rendered_pages.append((idx + 1, img_path))
+                ocr_pages = len(rendered_pages)
+                for p_no, img_path in rendered_pages:
+                    p_lines, p_confs, p_raw = _recognize_single(img_path)
+                    p_body = _normalize_text("\n".join(p_lines))
+                    if p_body:
+                        page_texts.append(f"<!-- page {p_no} -->\n\n{p_body}")
+                    total_lines += len(p_lines)
+                    confs.extend(p_confs)
+                    raw_items.extend(p_raw)
+            text = "\n\n".join(page_texts).strip()
+        else:
+            lines, confs, raw_items = _recognize_single(input_path)
+            total_lines = len(lines)
+            text = _normalize_text("\n".join(lines))
+
+        word_count = len(text.split())
+        mean_conf = round(sum(confs) / len(confs), 4) if confs else 0.0
+        # Apple Vision emits 0.5 for uncertain/handwritten lines and ~1.0 for clean print
+        low_conf_ratio = round(sum(1 for c in confs if c < 0.75) / len(confs), 4) if confs else 1.0
+        elapsed_ms = _elapsed_ms(started)
+
+        raw_artifact_path = output_dir / "ocr_raw.json"
+        text_artifact_path = output_dir / "ocr_text.md"
+        summary_artifact_path = output_dir / "ocr_summary.json"
+        metadata = {
+            "applied": bool(text.strip()),
+            "provider": "apple-vision",
+            "elapsed_ms": elapsed_ms,
+            "input_text_characters": len(extracted_text or ""),
+            "output_text_characters": len(text),
+            "page_count": page_count,
+            "ocr_page_count": ocr_pages,
+            "ocr_block_count": total_lines,
+            "ocr_word_count": word_count,
+            "ocr_mean_confidence": mean_conf,
+            "ocr_low_confidence_word_ratio": low_conf_ratio,
+            "ocr_rotation_degrees": 0,
+            "ocr_languages": "ko-KR+en-US",
+        }
+        raw_artifact_path.write_text(json.dumps(raw_items, ensure_ascii=False, indent=2), encoding="utf-8")
+        text_artifact_path.write_text(text, encoding="utf-8")
+        summary_artifact_path.write_text(json.dumps(metadata, ensure_ascii=False, indent=2), encoding="utf-8")
+        return OcrResult(
+            applied=bool(text.strip()),
+            provider="apple-vision",
+            text=text,
+            metadata=metadata,
+            artifacts={
+                "ocr_raw": raw_artifact_path,
+                "ocr_text": text_artifact_path,
+                "ocr_summary": summary_artifact_path,
+            },
+        )
+    except Exception as exc:
+        elapsed_ms = _elapsed_ms(started)
+        if not config.ocr_fail_open:
+            raise
+        return OcrResult(
+            applied=False,
+            provider="apple-vision",
+            metadata={
+                "applied": False,
+                "provider": "apple-vision",
+                "error": _preview(str(exc)),
+                "elapsed_ms": elapsed_ms,
+                "input_text_characters": len(extracted_text or ""),
+                "page_count": page_count,
+            },
+        )
+
+
+def _post_vlm_response(
+    *,
+    url: str,
+    api_key: str,
+    payload: dict[str, Any],
+    timeout_seconds: float,
+) -> dict[str, Any]:
+    body = json.dumps(payload).encode("utf-8")
+    req = request.Request(
+        url=url,
+        data=body,
+        headers={
+            "Authorization": f"Bearer {api_key}",
+            "Content-Type": "application/json",
+        },
+        method="POST",
     )
+    started = monotonic()
+    try:
+        with request.urlopen(req, timeout=timeout_seconds) as response:
+            response_payload = json.loads(response.read().decode("utf-8"))
+    except Exception as exc:
+        record_llm_call(
+            stage="vlm_ocr",
+            model=payload.get("model"),
+            duration_ms=int((monotonic() - started) * 1000),
+            ok=False,
+            error=f"{type(exc).__name__}: {exc}",
+        )
+        raise
+    record_llm_call(
+        stage="vlm_ocr",
+        model=payload.get("model"),
+        duration_ms=int((monotonic() - started) * 1000),
+        ok=True,
+        response_payload=response_payload,
+    )
+    return response_payload
+
+
+def _extract_vlm_output_text(response_payload: dict[str, Any]) -> str:
+    output_text = response_payload.get("output_text")
+    if isinstance(output_text, str) and output_text.strip():
+        return output_text.strip()
+    # OpenAI /chat/completions format (used by Ollama, vLLM, MLX-VLM local servers)
+    choices = response_payload.get("choices")
+    if isinstance(choices, list) and choices:
+        first = choices[0]
+        if isinstance(first, dict):
+            msg = first.get("message")
+            if isinstance(msg, dict) and isinstance(msg.get("content"), str) and msg["content"].strip():
+                return msg["content"].strip()
+    parts: list[str] = []
+    for item in response_payload.get("output") or []:
+        if not isinstance(item, dict):
+            continue
+        for content in item.get("content") or []:
+            if isinstance(content, dict) and content.get("type") == "output_text":
+                txt = content.get("text")
+                if isinstance(txt, str) and txt.strip():
+                    parts.append(txt.strip())
+    return "\n".join(parts).strip()
+
+
+def _parse_vlm_ocr_json(raw_text: str) -> dict[str, Any]:
+    cleaned = raw_text.strip()
+    if cleaned.startswith("```"):
+        cleaned = re.sub(r"^```(?:json)?\s*", "", cleaned)
+        cleaned = re.sub(r"\s*```$", "", cleaned)
+    try:
+        parsed = json.loads(cleaned)
+        if isinstance(parsed, dict):
+            return parsed
+    except json.JSONDecodeError:
+        pass
+    match = re.search(r"\{.*\}", cleaned, re.DOTALL)
+    if match:
+        try:
+            parsed = json.loads(match.group(0))
+            if isinstance(parsed, dict):
+                return parsed
+        except json.JSONDecodeError:
+            pass
+    return {"markdown": raw_text.strip(), "confidence": 0.75, "illegible_count": raw_text.lower().count("[illegible]")}
+
+
+def run_vlm_ocr(
+    *,
+    input_path: Path,
+    output_dir: Path,
+    config: WorkflowConfig,
+    page_count: int | None = None,
+    extracted_text: str | None = None,
+    rotation_degrees: int = 0,
+) -> OcrResult:
+    """Escalate difficult handwritten/photo documents to an OpenAI-compatible Vision LLM."""
+    started = perf_counter()
+    output_dir.mkdir(parents=True, exist_ok=True)
+    use_local_chat = bool(config.ocr_vlm_base_url)
+    api_key = config.judge_api_key or ("local" if use_local_chat else None)
+    if not api_key:
+        message = "VLM OCR requires OPENAI_API_KEY or PARSING_AGENT_OCR_VLM_BASE_URL."
+        if not config.ocr_fail_open:
+            raise RuntimeError(message)
+        return OcrResult(
+            applied=False,
+            provider="vlm",
+            metadata={
+                "applied": False,
+                "provider": "vlm",
+                "reason": "missing_api_key",
+                "error": message,
+                "elapsed_ms": _elapsed_ms(started),
+                "input_text_characters": len(extracted_text or ""),
+                "page_count": page_count,
+            },
+        )
+
+    try:
+        with TemporaryDirectory(prefix="parsing_agent_vlm_ocr_") as tmp_dir:
+            png_path = Path(tmp_dir) / "vlm_input.png"
+            try:
+                _render_image_variant(
+                    input_path,
+                    png_path,
+                    rotation_degrees=rotation_degrees,
+                    max_dimension=1800,
+                )
+                image_bytes = png_path.read_bytes()
+                mime = "image/png"
+            except Exception:
+                image_bytes = input_path.read_bytes()
+                mime = "image/jpeg" if input_path.suffix.lower() in {".jpg", ".jpeg"} else "image/png"
+
+        data_url = f"data:{mime};base64,{base64.b64encode(image_bytes).decode('ascii')}"
+        model = config.ocr_vlm_model or config.judge_model or "gpt-4.1-mini"
+        if use_local_chat:
+            base = (config.ocr_vlm_base_url or "").rstrip("/")
+            url = f"{base}/chat/completions"
+            payload: dict[str, Any] = {
+                "model": model,
+                "messages": [
+                    {"role": "system", "content": _VLM_OCR_SYSTEM_PROMPT},
+                    {
+                        "role": "user",
+                        "content": [
+                            {"type": "text", "text": "Transcribe this document image accurately into JSON."},
+                            {"type": "image_url", "image_url": {"url": data_url}},
+                        ],
+                    },
+                ],
+                "temperature": 0.0,
+            }
+        else:
+            url = f"{config.judge_base_url.rstrip('/')}/responses"
+            payload = {
+                "model": model,
+                "input": [
+                    {
+                        "role": "system",
+                        "content": [{"type": "input_text", "text": _VLM_OCR_SYSTEM_PROMPT}],
+                    },
+                    {
+                        "role": "user",
+                        "content": [
+                            {"type": "input_text", "text": "Transcribe this document image accurately into JSON."},
+                            {"type": "input_image", "image_url": data_url},
+                        ],
+                    },
+                ],
+            }
+        response_payload = _post_vlm_response(
+            url=url,
+            api_key=api_key,
+            payload=payload,
+            timeout_seconds=config.ocr_vlm_timeout_seconds,
+        )
+        raw_text = _extract_vlm_output_text(response_payload)
+        parsed = _parse_vlm_ocr_json(raw_text)
+        markdown = _normalize_text(str(parsed.get("markdown") or ""))
+        confidence = parsed.get("confidence")
+        mean_conf = max(0.0, min(1.0, float(confidence))) if isinstance(confidence, (int, float)) else 0.75
+        illegible_count = int(parsed.get("illegible_count") or markdown.lower().count("[illegible]"))
+        word_count = len(markdown.split())
+        elapsed_ms = _elapsed_ms(started)
+
+        raw_artifact_path = output_dir / "ocr_raw.json"
+        text_artifact_path = output_dir / "ocr_text.md"
+        summary_artifact_path = output_dir / "ocr_summary.json"
+        metadata = {
+            "applied": bool(markdown.strip()),
+            "provider": "vlm",
+            "model": model,
+            "elapsed_ms": elapsed_ms,
+            "input_text_characters": len(extracted_text or ""),
+            "output_text_characters": len(markdown),
+            "page_count": page_count,
+            "ocr_page_count": 1,
+            "ocr_block_count": len([p for p in markdown.split("\n\n") if p.strip()]),
+            "ocr_word_count": word_count,
+            "ocr_mean_confidence": round(mean_conf, 4),
+            "ocr_low_confidence_word_ratio": 0.0 if illegible_count == 0 else round(
+                min(1.0, illegible_count / max(word_count, 1)), 4
+            ),
+            "ocr_illegible_count": illegible_count,
+            "ocr_rotation_degrees": rotation_degrees,
+            "notes": parsed.get("notes") if isinstance(parsed.get("notes"), list) else [],
+        }
+        raw_artifact_path.write_text(json.dumps(parsed, ensure_ascii=False, indent=2), encoding="utf-8")
+        text_artifact_path.write_text(markdown, encoding="utf-8")
+        summary_artifact_path.write_text(json.dumps(metadata, ensure_ascii=False, indent=2), encoding="utf-8")
+        return OcrResult(
+            applied=bool(markdown.strip()),
+            provider="vlm",
+            text=markdown,
+            metadata=metadata,
+            artifacts={
+                "ocr_raw": raw_artifact_path,
+                "ocr_text": text_artifact_path,
+                "ocr_summary": summary_artifact_path,
+            },
+        )
+    except Exception as exc:
+        elapsed_ms = _elapsed_ms(started)
+        if not config.ocr_fail_open:
+            raise
+        return OcrResult(
+            applied=False,
+            provider="vlm",
+            metadata={
+                "applied": False,
+                "provider": "vlm",
+                "error": _preview(str(exc)),
+                "elapsed_ms": elapsed_ms,
+                "input_text_characters": len(extracted_text or ""),
+                "page_count": page_count,
+            },
+        )
 
 
 def run_surya_ocr(

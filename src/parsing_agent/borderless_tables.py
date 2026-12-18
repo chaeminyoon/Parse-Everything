@@ -554,29 +554,51 @@ def has_ruled_table_drawings(page: fitz.Page, rect: fitz.Rect) -> bool:
 
 
 def _extract_pdf_borderless_tables(pdf_path: Path) -> list[BorderlessTable]:
+    from parsing_agent.pdf_context import get_pdf_context
+
+    try:
+        ctx = get_pdf_context(pdf_path)
+    except Exception:
+        ctx = None
+
+    if ctx is not None and ctx._borderless_tables is not None:
+        return list(ctx._borderless_tables)
+
     tables: list[BorderlessTable] = []
     try:
-        with fitz.open(pdf_path) as document:
-            for page in document:
-                exclude_rects: list[fitz.Rect] = []
-                if hasattr(page, "find_tables"):
-                    try:
-                        finder = page.find_tables()
-                    except Exception:
-                        finder = None
-                    layout_active = getattr(page, "layout_information", None) is not None
-                    for table in getattr(finder, "tables", []) if finder is not None else []:
-                        if getattr(table, "bbox", None):
-                            rect = fitz.Rect(table.bbox)
-                            if layout_active and not has_ruled_table_drawings(page, rect):
-                                continue
-                            try:
-                                rows = table.extract()
-                            except Exception:
-                                rows = None
-                            if rows:
-                                exclude_rects.append(rect)
-                tables.extend(detect_borderless_tables(page, exclude_rects=exclude_rects))
+        if ctx is not None:
+            # Reuse cached ruled tables so we never re-run expensive page.find_tables()!
+            ctx.get_ruled_tables()
+            with fitz.open(pdf_path) as document:
+                for page_index, page in enumerate(document, start=1):
+                    exclude_rects = [
+                        fitz.Rect(tbl.bbox)
+                        for tbl in ctx.get_page_ruled_tables(page_index)
+                    ]
+                    tables.extend(detect_borderless_tables(page, exclude_rects=exclude_rects))
+            ctx._borderless_tables = list(tables)
+        else:
+            with fitz.open(pdf_path) as document:
+                for page in document:
+                    exclude_rects = []
+                    if hasattr(page, "find_tables"):
+                        try:
+                            finder = page.find_tables()
+                        except Exception:
+                            finder = None
+                        layout_active = getattr(page, "layout_information", None) is not None
+                        for table in getattr(finder, "tables", []) if finder is not None else []:
+                            if getattr(table, "bbox", None):
+                                rect = fitz.Rect(table.bbox)
+                                if layout_active and not has_ruled_table_drawings(page, rect):
+                                    continue
+                                try:
+                                    rows = table.extract()
+                                except Exception:
+                                    rows = None
+                                if rows:
+                                    exclude_rects.append(rect)
+                    tables.extend(detect_borderless_tables(page, exclude_rects=exclude_rects))
     except Exception:
         return []
     return tables
@@ -597,6 +619,7 @@ def recover_borderless_tables_in_markdown(
     trailing_newline = content.endswith("\n")
     lines = content.splitlines()
     recovered_count = 0
+    existing_counters, table_indices = _extract_existing_table_blocks(lines)
 
     for bt in detected:
         table_tokens = _tokenize(" ".join(cell for row in bt.rows for cell in row))
@@ -605,7 +628,6 @@ def recover_borderless_tables_in_markdown(
         target_counter = Counter(table_tokens)
         target_total = len(table_tokens)
 
-        existing_counters, table_indices = _extract_existing_table_blocks(lines)
         if _has_existing_table_overlap(target_counter, target_total, existing_counters):
             continue
 
@@ -625,6 +647,8 @@ def recover_borderless_tables_in_markdown(
             replacement = [*replacement, ""]
         lines = [*lines[:start], *replacement, *lines[end + 1 :]]
         recovered_count += 1
+        # Only rescan table blocks when lines were actually mutated.
+        existing_counters, table_indices = _extract_existing_table_blocks(lines)
 
     if recovered_count == 0:
         return content, 0

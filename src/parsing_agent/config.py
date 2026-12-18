@@ -21,9 +21,11 @@ class WorkflowWeights:
 
 @dataclass(slots=True)
 class WorkflowConfig:
-    parser_names: list[str] = field(default_factory=lambda: ["opendataloader-pdf", "layout-first-pdf", "text-fallback"])
+    parser_names: list[str] = field(
+        default_factory=lambda: ["fast-pdf", "opendataloader-pdf", "layout-first-pdf", "text-fallback"]
+    )
     ocr_enabled: bool = field(default_factory=lambda: _env_flag("PARSING_AGENT_OCR_ENABLED", False))
-    ocr_provider: str = field(default_factory=lambda: os.getenv("PARSING_AGENT_OCR_PROVIDER", "surya"))
+    ocr_provider: str = field(default_factory=lambda: os.getenv("PARSING_AGENT_OCR_PROVIDER", "auto"))
     ocr_min_text_characters: int = field(
         default_factory=lambda: int(os.getenv("PARSING_AGENT_OCR_MIN_TEXT_CHARACTERS", "50"))
     )
@@ -32,6 +34,36 @@ class WorkflowConfig:
     )
     ocr_fail_open: bool = field(default_factory=lambda: _env_flag("PARSING_AGENT_OCR_FAIL_OPEN", True))
     ocr_command: str = field(default_factory=lambda: os.getenv("PARSING_AGENT_OCR_COMMAND", "surya_ocr"))
+    ocr_tesseract_command: str = field(
+        default_factory=lambda: os.getenv("PARSING_AGENT_OCR_TESSERACT_COMMAND", "tesseract")
+    )
+    ocr_languages: str = field(default_factory=lambda: os.getenv("PARSING_AGENT_OCR_LANGUAGES", "kor+eng"))
+    ocr_auto_rotate: bool = field(default_factory=lambda: _env_flag("PARSING_AGENT_OCR_AUTO_ROTATE", True))
+    ocr_min_confidence: float = field(
+        default_factory=lambda: float(os.getenv("PARSING_AGENT_OCR_MIN_CONFIDENCE", "0.80"))
+    )
+    ocr_max_low_conf_word_ratio: float = field(
+        default_factory=lambda: float(os.getenv("PARSING_AGENT_OCR_MAX_LOW_CONF_WORD_RATIO", "0.25"))
+    )
+    ocr_vlm_escalation_enabled: bool = field(
+        default_factory=lambda: _env_flag("PARSING_AGENT_OCR_VLM_ESCALATION_ENABLED", True)
+    )
+    ocr_vlm_model: str | None = field(
+        default_factory=lambda: os.getenv("PARSING_AGENT_OCR_VLM_MODEL")
+        or os.getenv("PARSING_AGENT_JUDGE_MODEL", "gpt-4.1-mini")
+    )
+    ocr_vlm_base_url: str | None = field(
+        default_factory=lambda: os.getenv("PARSING_AGENT_OCR_VLM_BASE_URL")
+    )
+    ocr_vlm_timeout_seconds: float = field(
+        default_factory=lambda: float(os.getenv("PARSING_AGENT_OCR_VLM_TIMEOUT_SECONDS", "60"))
+    )
+    result_cache_enabled: bool = field(
+        default_factory=lambda: _env_flag("PARSING_AGENT_RESULT_CACHE_ENABLED", False)
+    )
+    result_cache_dir: str = field(
+        default_factory=lambda: os.getenv("PARSING_AGENT_RESULT_CACHE_DIR", ".parsing_agent_cache")
+    )
     max_repair_rounds: int = 3
     output_format: str = "md"
     weights: WorkflowWeights = field(default_factory=WorkflowWeights)
@@ -212,4 +244,19 @@ class WorkflowConfig:
     )
     langsmith_hide_outputs: bool = field(
         default_factory=lambda: _env_flag("PARSING_AGENT_LANGSMITH_HIDE_OUTPUTS", True)
+    )
+    emit_document_ir: bool = field(
+        default_factory=lambda: _env_flag("PARSING_AGENT_EMIT_DOCUMENT_IR", True)
+    )
+    extract_figures_enabled: bool = field(
+        default_factory=lambda: _env_flag("PARSING_AGENT_EXTRACT_FIGURES_ENABLED", True)
+    )
+    extract_figures_max_count: int = field(
+        default_factory=lambda: int(os.getenv("PARSING_AGENT_EXTRACT_FIGURES_MAX_COUNT", "24"))
+    )
+    page_reparse_enabled: bool = field(
+        default_factory=lambda: _env_flag("PARSING_AGENT_PAGE_REPARSE_ENABLED", True)
+    )
+    page_reparse_max_pages: int = field(
+        default_factory=lambda: int(os.getenv("PARSING_AGENT_PAGE_REPARSE_MAX_PAGES", "4"))
     )

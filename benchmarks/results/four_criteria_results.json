@@ -1,0 +1,104 @@
+{
+  "gt_6_pdfs": {
+    "Legacy (opendataloader-pdf)": {
+      "total_seconds": 2.052,
+      "median_ms": 327.3,
+      "mean_cer": 0.0016,
+      "mean_wer": 0.0061,
+      "mean_teds": 1.0,
+      "mean_heading_f1": 0.7694,
+      "auto_accept_rate_pct": 100.0,
+      "mean_consistency": 1.0
+    },
+    "Optimized (fast-pdf)": {
+      "total_seconds": 0.097,
+      "median_ms": 15.1,
+      "mean_cer": 0.0,
+      "mean_wer": 0.0,
+      "mean_teds": 1.0,
+      "mean_heading_f1": 0.9333,
+      "auto_accept_rate_pct": 100.0,
+      "mean_consistency": 0.9978
+    }
+  },
+  "batch_7_pdfs_parallel_seconds": 0.211,
+  "batch_7_pdfs_auto_accept": 7,
+  "stress_100p_pdf": {
+    "pre_optimization_baseline_seconds": 10.471,
+    "legacy_with_pdf_context_seconds": 1.819,
+    "legacy_score": 0.933,
+    "optimized_fast_pdf_seconds": 0.302,
+    "optimized_score": 0.943,
+    "speedup_vs_original_baseline_x": 34.67
+  },
+  "structural_edge_cases": {
+    "multicolumn_reading_order_preserved": true,
+    "merged_header_table_preserved": true,
+    "merged_header_numeric_binding": 1.0,
+    "rollback_on_regression_verified": true
+  },
+  "human_vs_auto_alignment": {
+    "dredging_plan_human_overall_out_of_5": 5,
+    "dredging_plan_auto_score": 1.0,
+    "dredging_plan_auto_decision": "auto_accept",
+    "golden_pilot_10docs_spearman_total_score": 0.69,
+    "golden_pilot_10docs_spearman_llm_judge": 0.73,
+    "golden_labeled_docs_available": 16
+  },
+  "false_positive_reduction": {
+    "total_traps": 5,
+    "legacy_false_positives": 5,
+    "legacy_fp_rate": 100.0,
+    "optimized_false_positives": 0,
+    "optimized_fp_rate": 0.0,
+    "fp_reduction_pct": 100.0,
+    "cases": [
+      {
+        "case": "raster_image_only_table_pdf",
+        "legacy_auto_accept": true,
+        "optimized_auto_accept": false,
+        "reasons": [
+          "high_raster_image_content"
+        ]
+      },
+      {
+        "case": "broken_header_numeric_binding",
+        "score": 0.869,
+        "legacy_auto_accept": true,
+        "optimized_auto_accept": false,
+        "reasons": [
+          "broken_header_numeric_binding",
+          "reading_order_error"
+        ]
+      },
+      {
+        "case": "inconsistent_table_columns",
+        "score": 0.954,
+        "legacy_auto_accept": true,
+        "optimized_auto_accept": false,
+        "reasons": [
+          "inconsistent_table_columns",
+          "reading_order_error"
+        ]
+      },
+      {
+        "case": "numeric_corruption_drop",
+        "score": 0.895,
+        "legacy_auto_accept": true,
+        "optimized_auto_accept": false,
+        "reasons": [
+          "low_numeric_retention"
+        ]
+      },
+      {
+        "case": "multicolumn_reading_order_scramble",
+        "score": 0.801,
+        "legacy_auto_accept": true,
+        "optimized_auto_accept": false,
+        "reasons": [
+          "reading_order_error"
+        ]
+      }
+    ]
+  }
+}

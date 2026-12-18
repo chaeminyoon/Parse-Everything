@@ -29,27 +29,12 @@ def _normalize_cell(text: str | None) -> str:
 
 def extract_pdf_table_grids(pdf_path, *, max_pages: int = 40) -> list[Grid]:
     """PDF에서 괘선 기반 표 그리드를 추출한다. 표가 없으면 빈 목록."""
-    grids: list[Grid] = []
     try:
-        with fitz.open(pdf_path) as document:
-            for page_index in range(min(document.page_count, max_pages)):
-                page = document.load_page(page_index)
-                try:
-                    finder = page.find_tables()
-                except Exception:  # noqa: BLE001 - 페이지 하나의 실패는 건너뛴다
-                    continue
-                for table in getattr(finder, "tables", []):
-                    try:
-                        rows = table.extract()
-                    except Exception:  # noqa: BLE001
-                        continue
-                    grid = [[_normalize_cell(cell) for cell in row] for row in rows if row]
-                    grid = [row for row in grid if any(row)]
-                    if len(grid) >= 2 and max(len(row) for row in grid) >= 2:
-                        grids.append(grid)
-    except (OSError, RuntimeError):
+        from parsing_agent.pdf_context import get_pdf_context
+
+        return get_pdf_context(pdf_path).get_reference_grids(max_pages=max_pages)
+    except (OSError, RuntimeError, ValueError):
         return []
-    return grids
 
 
 def parse_markdown_table_grid(table_lines: list[str]) -> Grid:
@@ -118,6 +103,26 @@ def extract_reference_grids(pdf_path, *, max_pages: int = 40) -> list[Grid]:
     return docling_reference_grids(pdf_path)
 
 
+_TOKEN_RE = re.compile(r"\w+")
+
+
+def _grid_token_set(grid: Grid) -> frozenset[str]:
+    tokens: set[str] = set()
+    for row in grid:
+        for cell in row:
+            if cell:
+                tokens.update(_TOKEN_RE.findall(cell))
+    return frozenset(tokens)
+
+
+def _row_token_set(row: list[str]) -> frozenset[str]:
+    tokens: set[str] = set()
+    for cell in row:
+        if cell:
+            tokens.update(_TOKEN_RE.findall(cell))
+    return frozenset(tokens)
+
+
 def teds_lite_best_offset(reference: Grid, candidate: Grid, *, max_offsets: int = 400) -> float:
     """행 오프셋을 허용한 TEDS-lite — 병합된 다중페이지 표를 공정하게 심판한다.
 
@@ -129,14 +134,35 @@ def teds_lite_best_offset(reference: Grid, candidate: Grid, *, max_offsets: int 
     if not reference or not candidate:
         return 0.0
     limit = min(max(len(candidate) - 1, 0), max_offsets)
+    if limit == 0:
+        return teds_lite(reference, candidate)
+
+    # Offset 0 is always evaluated; for merged multi-page tables, only probe offsets
+    # whose anchor row overlaps with reference's top 2 rows (avoids 400x blind scans).
+    ref_anchor_tokens = _row_token_set(reference[0])
+    if len(reference) > 1:
+        ref_anchor_tokens = ref_anchor_tokens | _row_token_set(reference[1])
+
+    candidate_offsets: list[int] = [0]
+    if ref_anchor_tokens:
+        for offset in range(1, limit + 1):
+            row_tokens = _row_token_set(candidate[offset])
+            if row_tokens and (row_tokens & ref_anchor_tokens):
+                candidate_offsets.append(offset)
+    else:
+        candidate_offsets.extend(range(1, min(limit + 1, 16)))
+
     best = 0.0
-    for offset in range(0, limit + 1):
-        window = candidate[offset : offset + len(reference)]
+    ref_len = len(reference)
+    for offset in candidate_offsets:
+        window = candidate[offset : offset + ref_len]
         if not window:
             break
-        best = max(best, teds_lite(reference, window))
-        if best >= 0.999:
-            break
+        score = teds_lite(reference, window)
+        if score > best:
+            best = score
+            if best >= 0.999:
+                break
     return best
 
 
@@ -170,7 +196,36 @@ def calculate_table_cell_similarity(
     candidate_grids = _extract_candidate_grids(candidate_text)
     if not candidate_grids:
         return 0.0
+
+    # Pre-compute token sets once to rank candidate tables by token overlap descending
+    # so the true match hits best >= 0.999 immediately (avoiding MxK SequenceMatcher scans).
+    cand_tokens = [_grid_token_set(grid) for grid in candidate_grids]
     total = 0.0
     for reference in reference_grids:
-        total += max(teds_lite_best_offset(reference, candidate) for candidate in candidate_grids)
+        ref_tokens = _grid_token_set(reference)
+        ref_len = len(ref_tokens)
+        if ref_tokens:
+            scored_candidates = [
+                (len(ref_tokens & cand_tokens[idx]), idx)
+                for idx in range(len(candidate_grids))
+                if not cand_tokens[idx] or (ref_tokens & cand_tokens[idx])
+            ]
+            scored_candidates.sort(key=lambda item: item[0], reverse=True)
+            ordered_indices = [idx for _, idx in scored_candidates]
+            top_overlap = scored_candidates[0][0] if scored_candidates else 0
+        else:
+            ordered_indices = list(range(len(candidate_grids)))
+            top_overlap = 0
+
+        best = 0.0
+        for idx in ordered_indices:
+            if best >= 0.999:
+                break
+            # Skip candidates whose token overlap is far below the already-found best match
+            if ref_len > 0 and best >= 0.85 and len(ref_tokens & cand_tokens[idx]) < top_overlap * 0.6:
+                break
+            score = teds_lite_best_offset(reference, candidate_grids[idx])
+            if score > best:
+                best = score
+        total += best
     return total / len(reference_grids)

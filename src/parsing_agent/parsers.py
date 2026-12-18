@@ -1,12 +1,13 @@
 from __future__ import annotations
 
-from collections import Counter
+from collections import Counter, defaultdict
 import base64
 import html
 import json
 import mimetypes
 from pathlib import Path
 import re
+import statistics
 from tempfile import TemporaryDirectory
 from typing import Iterable
 import urllib.error
@@ -36,6 +37,7 @@ from parsing_agent.format_parsers import (
 )
 from parsing_agent.interfaces import ParserAdapter
 from parsing_agent.models import DocumentSource, ParseCandidate
+from parsing_agent.pdf_context import _FITZ_LOCK, get_pdf_context
 from parsing_agent.textutil import (
     clean_table_cell as _clean_cell,
     read_text_with_fallback as _read_text_with_fallback,
@@ -58,8 +60,11 @@ _PAGE_MARKER_RE = re.compile(r"^<!-- page (\d+) -->$")
 def _extract_pdf_page_texts(source: DocumentSource) -> list[str]:
     if not _is_pdf_source(source):
         return []
-    reader = PdfReader(str(source.path))
-    return [(page.extract_text() or "").strip() for page in reader.pages]
+    try:
+        return list(get_pdf_context(source.path).page_texts)
+    except Exception:
+        reader = PdfReader(str(source.path))
+        return [(page.extract_text() or "").strip() for page in reader.pages]
 
 
 def _clean_html_cell(value: object) -> str:
@@ -114,10 +119,15 @@ def _rebuild_block_text_from_words(
     if not page_words:
         return raw_block_text
 
+    r_y0, r_y1, r_x0, r_x1 = rect.y0, rect.y1, rect.x0, rect.x1
     selected_words = [
         (text, line_no, word_no, y0, x0)
         for word_rect, text, line_no, word_no, y0, x0 in page_words
-        if _rect_overlap_ratio(word_rect, rect) >= 0.8
+        if word_rect.y1 >= r_y0
+        and word_rect.y0 <= r_y1
+        and word_rect.x1 >= r_x0
+        and word_rect.x0 <= r_x1
+        and _rect_overlap_ratio(word_rect, rect) >= 0.8
     ]
     if not selected_words:
         return raw_block_text
@@ -341,49 +351,31 @@ def _extract_pdf_table_grounding_metadata(source: DocumentSource) -> dict[str, o
     table_label_positions: dict[str, dict[str, int]] = {}
     global_index = 0
     try:
-        with fitz.open(source.path) as document:
-            for page_index, page in enumerate(document, start=1):
-                label_candidates = _extract_page_label_candidates(page)
-                page_table_index = 0
-                if not hasattr(page, "find_tables"):
-                    continue
-                try:
-                    table_finder = page.find_tables()
-                except Exception:
-                    continue
-                for table in getattr(table_finder, "tables", []) if table_finder is not None else []:
-                    if not getattr(table, "bbox", None):
-                        continue
-                    rows = table.extract() or []
-                    if not rows:
-                        continue
-                    rect = fitz.Rect(table.bbox)
-                    page_table_index += 1
-                    global_index += 1
-                    col_count = getattr(table, "col_count", None) or max(len(row) for row in rows)
-                    row_count = len(rows)
-                    table_region: dict[str, object] = {
-                        "table_id": f"p{page_index}-t{page_table_index}",
-                        "page": page_index,
-                        "bbox": [float(rect.x0), float(rect.y0), float(rect.x1), float(rect.y1)],
-                        "row_count": row_count,
-                        "col_count": col_count,
-                        "extraction_mode": "grounding",
-                    }
-                    label_parts = _resolve_table_label_for_rect(rect, label_candidates)
-                    if label_parts is not None:
-                        label_text, label_number = label_parts
-                        table_region["label"] = label_text
-                        table_label_pages.setdefault(label_text, page_index)
-                        table_label_pages.setdefault(label_number, page_index)
-                        position_payload = {
-                            "page": page_index,
-                            "region_index": page_table_index,
-                            "global_index": global_index,
-                        }
-                        table_label_positions.setdefault(label_text, position_payload)
-                        table_label_positions.setdefault(label_number, position_payload)
-                    table_regions.append(table_region)
+        ctx = get_pdf_context(source.path)
+        for tbl in ctx.get_ruled_tables():
+            global_index += 1
+            table_region: dict[str, object] = {
+                "table_id": f"p{tbl.page_number}-t{tbl.region_index}",
+                "page": tbl.page_number,
+                "bbox": list(tbl.bbox),
+                "row_count": tbl.row_count,
+                "col_count": tbl.col_count,
+                "extraction_mode": "grounding",
+                "has_spanning_cells": tbl.has_spanning_cells,
+            }
+            if tbl.label_text is not None:
+                table_region["label"] = tbl.label_text
+                table_label_pages.setdefault(tbl.label_text, tbl.page_number)
+                position_payload = {
+                    "page": tbl.page_number,
+                    "region_index": tbl.region_index,
+                    "global_index": global_index,
+                }
+                table_label_positions.setdefault(tbl.label_text, position_payload)
+                if tbl.label_number is not None:
+                    table_label_pages.setdefault(tbl.label_number, tbl.page_number)
+                    table_label_positions.setdefault(tbl.label_number, position_payload)
+            table_regions.append(table_region)
     except Exception:
         return {
             "table_regions": [],
@@ -436,28 +428,23 @@ def _cell_span_map(cells: list[object], row_count: int, col_count: int) -> dict[
     if row_count <= 0 or col_count <= 0 or len(cells) != row_count * col_count:
         return {}
 
-    grid = [
-        [_normalized_cell_key(cells[row_index * col_count + col_index]) for col_index in range(col_count)]
-        for row_index in range(row_count)
-    ]
+    coords_by_key: dict[tuple[float, float, float, float], list[tuple[int, int]]] = defaultdict(list)
+    for row_index in range(row_count):
+        base = row_index * col_count
+        for col_index in range(col_count):
+            key = _normalized_cell_key(cells[base + col_index])
+            if key is not None:
+                coords_by_key[key].append((row_index, col_index))
+
     spans: dict[tuple[int, int], tuple[int, int] | None] = {}
-    for row_index, row in enumerate(grid):
-        for col_index, key in enumerate(row):
-            if key is None or (row_index, col_index) in spans:
-                continue
-            coordinates = [
-                (candidate_row, candidate_col)
-                for candidate_row, candidate in enumerate(grid)
-                for candidate_col, candidate_key in enumerate(candidate)
-                if candidate_key == key
-            ]
-            min_row = min(candidate_row for candidate_row, _ in coordinates)
-            max_row = max(candidate_row for candidate_row, _ in coordinates)
-            min_col = min(candidate_col for _, candidate_col in coordinates)
-            max_col = max(candidate_col for _, candidate_col in coordinates)
-            for candidate_row, candidate_col in coordinates:
-                spans[(candidate_row, candidate_col)] = None
-            spans[(min_row, min_col)] = (max_row - min_row + 1, max_col - min_col + 1)
+    for coordinates in coords_by_key.values():
+        min_row = min(r for r, _ in coordinates)
+        max_row = max(r for r, _ in coordinates)
+        min_col = min(c for _, c in coordinates)
+        max_col = max(c for _, c in coordinates)
+        for coord in coordinates:
+            spans[coord] = None
+        spans[(min_row, min_col)] = (max_row - min_row + 1, max_col - min_col + 1)
     return spans
 
 
@@ -1079,9 +1066,774 @@ class ParserRegistry:
         return candidates
 
 
+_FAST_NUMERIC_CELL_RE = re.compile(r"^[-+]?\d[\d,.]*(?:\s*[%a-zA-Z/°℃]+)?$")
+_FAST_SECTION_HEADING_RE = re.compile(
+    r"^(?:제\s*\d+\s*장|chapter\s+\d+|\d+(?:\.\d+){0,3}\.?)\s+\S",
+    re.IGNORECASE,
+)
+
+
+def _flatten_merged_table_rows(
+    rows: list[list[object]],
+    cells: list[object],
+    row_count: int,
+    col_count: int,
+) -> list[list[str]]:
+    """Normalize merged cells and multi-row headers into clean rectangular rows.
+
+    - Propagates spanned cell values (rowspan/colspan) from their anchor cell so
+      every data row retains its full row-label and column-header binding.
+    - When row 0 has horizontal spans (colspan) and row 1 is a non-numeric
+      sub-header row, combines them into ``Parent / Child`` column headers so
+      header-to-numeric binding is preserved in Markdown tables.
+    """
+    if not rows or row_count <= 0 or col_count <= 0:
+        return []
+
+    grid: list[list[str]] = [
+        [_clean_cell(cell) for cell in row[:col_count]] + [""] * max(0, col_count - len(row))
+        for row in rows[:row_count]
+    ]
+    spans = _cell_span_map(cells, row_count, col_count)
+
+    # 1. Propagate merged-cell anchor values conservatively (never duplicate huge prose blocks):
+    #    - Row 0 parent headers: propagate horizontally when short (<= 80 chars, cspan <= 6)
+    #    - Body cells: propagate ONLY vertical rowspan of short category labels (<= 60 chars, rspan <= 10)
+    if spans:
+        for (r0, c0), span in spans.items():
+            if span is None or span == (1, 1):
+                continue
+            rspan, cspan = span
+            anchor_val = grid[r0][c0] if r0 < len(grid) and c0 < len(grid[r0]) else ""
+            if not anchor_val:
+                for rr in range(r0, min(r0 + rspan, len(grid))):
+                    for cc in range(c0, min(c0 + cspan, col_count)):
+                        if grid[rr][cc]:
+                            anchor_val = grid[rr][cc]
+                            break
+                    if anchor_val:
+                        break
+            if not anchor_val:
+                continue
+            # Ensure anchor cell itself holds the value
+            grid[r0][c0] = anchor_val
+            if r0 == 0 and cspan > 1 and cspan <= 6 and len(anchor_val) <= 80:
+                for rr in range(r0, min(r0 + rspan, len(grid))):
+                    for cc in range(c0, min(c0 + cspan, col_count)):
+                        if not grid[rr][cc]:
+                            grid[rr][cc] = anchor_val
+            elif rspan > 1 and cspan == 1 and rspan <= 10 and len(anchor_val) <= 60:
+                for rr in range(r0 + 1, min(r0 + rspan, len(grid))):
+                    if not grid[rr][c0]:
+                        grid[rr][c0] = anchor_val
+
+    # 2. Combine 2-level parent/child headers into "Parent / Child" so numeric-header binding is preserved.
+    if len(grid) >= 3:
+        row0 = grid[0]
+        row1 = grid[1]
+        has_row0_colspan = any(
+            span is not None and span[1] > 1 for (r, _c), span in spans.items() if r == 0
+        ) or any(not cell for cell in row0[1:])
+        row1_non_empty = [cell for cell in row1 if cell]
+        row1_numeric = sum(1 for cell in row1_non_empty if _FAST_NUMERIC_CELL_RE.match(cell))
+        row1_is_subheader = (
+            bool(row1_non_empty)
+            and row1_numeric == 0
+            and len(row1_non_empty) >= max(2, col_count // 2)
+            and has_row0_colspan
+            and all(len(c) <= 80 for c in row1_non_empty)
+        )
+        if row1_is_subheader:
+            filled_row0 = list(row0)
+            for c in range(1, col_count):
+                if not filled_row0[c] and filled_row0[c - 1] and len(filled_row0[c - 1]) <= 80:
+                    filled_row0[c] = filled_row0[c - 1]
+            combined_header: list[str] = []
+            for p, ch in zip(filled_row0, row1, strict=False):
+                if p and ch and p != ch:
+                    combined_header.append(f"{p} / {ch}")
+                else:
+                    combined_header.append(p or ch)
+            grid = [combined_header, *grid[2:]]
+
+    # 3. Drop completely empty columns after flattening
+    non_empty_rows = [row for row in grid if any(row)]
+    if not non_empty_rows:
+        return []
+    keep_cols = [c for c in range(len(non_empty_rows[0])) if any(row[c] for row in non_empty_rows)]
+    if not keep_cols:
+        return []
+    if len(keep_cols) < len(non_empty_rows[0]):
+        non_empty_rows = [[row[c] for c in keep_cols] for row in non_empty_rows]
+    return non_empty_rows
+
+
+def _order_page_elements(
+    elements: list[tuple[float, float, float, float, str, str]],
+    *,
+    page_width: float,
+    is_multicolumn: bool,
+) -> list[tuple[float, float, float, float, str, str]]:
+    """Sort elements in natural reading order (multi-column aware).
+
+    Each item is ``(y0, x0, y1, x1, kind, content)``.
+    On 2-column pages, full-width header bands come first, then left-column blocks
+    top-to-bottom, then right-column blocks top-to-bottom, then bottom full-width bands.
+    """
+    if not elements:
+        return []
+    if not is_multicolumn or page_width <= 0:
+        return sorted(elements, key=lambda item: (round(item[0], 1), item[1]))
+
+    mid_x = page_width * 0.5
+    gutter_lo = page_width * 0.44
+    gutter_hi = page_width * 0.56
+
+    left_col: list[tuple[float, float, float, float, str, str]] = []
+    right_col: list[tuple[float, float, float, float, str, str]] = []
+    spanning: list[tuple[float, float, float, float, str, str]] = []
+
+    for item in elements:
+        y0, x0, y1, x1, _kind, _content = item
+        if x1 <= gutter_hi:
+            left_col.append(item)
+        elif x0 >= gutter_lo:
+            right_col.append(item)
+        else:
+            spanning.append(item)
+
+    if not left_col or not right_col:
+        return sorted(elements, key=lambda item: (round(item[0], 1), item[1]))
+
+    col_top = min(min(i[0] for i in left_col), min(i[0] for i in right_col))
+    col_bottom = max(max(i[2] for i in left_col), max(i[2] for i in right_col))
+
+    top_span = sorted([i for i in spanning if i[0] <= col_top + 4.0], key=lambda i: (i[0], i[1]))
+    mid_span = sorted(
+        [i for i in spanning if col_top + 4.0 < i[0] < col_bottom - 4.0],
+        key=lambda i: (i[0], i[1]),
+    )
+    bot_span = sorted([i for i in spanning if i[0] >= col_bottom - 4.0], key=lambda i: (i[0], i[1]))
+
+    left_sorted = sorted(left_col, key=lambda i: (round(i[0], 1), i[1]))
+    right_sorted = sorted(right_col, key=lambda i: (round(i[0], 1), i[1]))
+
+    # If a full-width element splits the page vertically in the middle, preserve bands.
+    if mid_span:
+        ordered: list[tuple[float, float, float, float, str, str]] = list(top_span)
+        band_y = -1e9
+        for divider in mid_span:
+            div_y = divider[0]
+            ordered.extend(i for i in left_sorted if band_y <= i[0] < div_y)
+            ordered.extend(i for i in right_sorted if band_y <= i[0] < div_y)
+            ordered.append(divider)
+            band_y = div_y
+        ordered.extend(i for i in left_sorted if i[0] >= band_y)
+        ordered.extend(i for i in right_sorted if i[0] >= band_y)
+        ordered.extend(bot_span)
+        return ordered
+
+    return [*top_span, *left_sorted, *right_sorted, *bot_span]
+
+
+_FAST_LIST_LINE_RE = re.compile(r"^(?:[-*•·◦▪●■○◆▸►]\s*|\d+[.)]\s+)")
+_NON_HEADING_PREFIX_RE = re.compile(r"^(?:[-*•·◦▪●■○◆▸►]|arXiv:\d|https?://|note\s*[-–:])", re.IGNORECASE)
+_PURE_NUMBER_OR_PAGE_RE = re.compile(
+    r"^(?:-?\s*\d+\s*-?|page\s+\d+(?:\s+of\s+\d+)?|version\s+[\d.]+\s+[a-z]-?\d+|updated\s+\d{1,2}/\d{2,4})$",
+    re.IGNORECASE,
+)
+_CAPTION_LINE_RE = re.compile(r"^(?:<\s*(?:표|그림)\s*\d+|(?:표|그림|table|figure)\s*\d)", re.IGNORECASE)
+_KOREAN_SECTION_HEADING_RE = re.compile(
+    r"^(?:제\s*\d+\s*장|□\s*부록|[ⅠⅡⅢⅣⅤⅥⅦⅧⅨⅩ]+\.\s+|\d+\.\d+(?:\.\d+)?\s+[가-힣A-Za-z])"
+)
+_DEHYPHEN_RE = re.compile(r"([A-Za-z]{2,})-\s+([a-z]{2,})")
+
+
+def _dehyphenate_join(lines: list[str]) -> str:
+    if not lines:
+        return ""
+    joined = " ".join(lines).strip()
+    return _DEHYPHEN_RE.sub(r"\1\2", joined)
+
+
+def _detect_running_furniture(ctx) -> set[str]:
+    """Detect repeated top/bottom running headers & footers across >= 3 pages."""
+    if ctx.page_count < 3:
+        return set()
+    page_hits: dict[str, int] = Counter()
+    for page_idx in range(ctx.page_count):
+        prof = ctx.page_profiles[page_idx]
+        top_cut = prof.height * 0.12
+        bot_cut = prof.height * 0.88
+        seen_on_page: set[str] = set()
+        blocks = ctx.page_blocks[page_idx] if page_idx < len(ctx.page_blocks) else ()
+        for block in blocks:
+            for line in block.lines:
+                _x0, y0, _x1, y1 = line.bbox
+                if y0 <= top_cut or y1 >= bot_cut:
+                    norm = " ".join(line.text.split()).lower()
+                    if norm and len(norm) <= 100 and norm not in seen_on_page:
+                        seen_on_page.add(norm)
+                        page_hits[norm] += 1
+    min_pages = max(3, int(ctx.page_count * 0.4))
+    return {text for text, cnt in page_hits.items() if cnt >= min_pages}
+
+
+def _is_page_margin_footer(
+    text: str,
+    y0: float,
+    y1: float,
+    page_height: float,
+    running_furniture: set[str] | frozenset[str],
+    page_index: int,
+) -> bool:
+    stripped = text.strip()
+    if not stripped:
+        return True
+    in_margin = (y0 <= page_height * 0.10) or (y1 >= page_height * 0.85)
+    if not in_margin:
+        return False
+    if _PURE_NUMBER_OR_PAGE_RE.match(stripped):
+        return True
+    norm = " ".join(stripped.split()).lower()
+    if norm in running_furniture and page_index > 1:
+        return True
+    return False
+
+
+def _infer_heading_level(
+    text: str,
+    max_font_size: float,
+    is_bold: bool,
+    body_font_size: float,
+    heading_size_ranks: list[float],
+    toc_level_map: dict[str, int],
+    *,
+    running_furniture: set[str] | frozenset[str] = frozenset(),
+) -> int:
+    stripped = text.strip()
+    if not stripped or len(stripped) > 120:
+        return 0
+    if _TABLE_LABEL_LINE_RE.match(stripped) or _CAPTION_LINE_RE.match(stripped):
+        return 0
+    if _NON_HEADING_PREFIX_RE.match(stripped):
+        return 0
+    if _PURE_NUMBER_OR_PAGE_RE.match(stripped):
+        return 0
+    if _FAST_LIST_LINE_RE.match(stripped) and max_font_size < body_font_size * 1.08:
+        return 0
+    if stripped.endswith((".", "다.", "요.", "함.", "됨.")) and max_font_size < body_font_size * 1.15:
+        return 0
+
+    norm_key = " ".join(stripped.split()).lower()
+    if norm_key in running_furniture:
+        return 0
+    if norm_key in toc_level_map:
+        return toc_level_map[norm_key]
+
+    # Rank-based typography heading level (works regardless of absolute pt scale)
+    if max_font_size >= body_font_size * 1.08 and heading_size_ranks:
+        best_rank = min(
+            range(len(heading_size_ranks)),
+            key=lambda idx: abs(heading_size_ranks[idx] - max_font_size),
+        )
+        return min(best_rank + 1, 6)
+
+    # Numbered / structured Korean & technical section headings (even when font lacks bold flag)
+    if len(stripped) <= 75 and _KOREAN_SECTION_HEADING_RE.match(stripped):
+        if stripped.startswith(("제", "□")):
+            return 1
+        first_tok = stripped.split()[0].rstrip(".")
+        depth = first_tok.count(".") + 1
+        return min(max(depth, 1), 4)
+
+    if is_bold and len(stripped) <= 75 and _FAST_SECTION_HEADING_RE.match(stripped):
+        depth = stripped.split()[0].rstrip(".").count(".") + 1
+        return min(max(depth, 1), 4)
+    return 0
+
+
+def _merge_same_line_fragments(lines: list[object]) -> list[tuple[tuple[float, float, float, float], str, float, bool]]:
+    """Merge horizontally adjacent fragments on the same visual line (e.g. '1' + 'Introduction')."""
+    if not lines:
+        return []
+    ordered = sorted(lines, key=lambda ln: (round((ln.bbox[1] + ln.bbox[3]) * 0.5 / 3.0), ln.bbox[0]))
+    merged: list[tuple[tuple[float, float, float, float], str, float, bool]] = []
+    for ln in ordered:
+        x0, y0, x1, y1 = ln.bbox
+        cy = (y0 + y1) * 0.5
+        if merged:
+            px0, py0, px1, py1 = merged[-1][0]
+            pcy = (py0 + py1) * 0.5
+            h_gap = x0 - px1
+            # Merge short section-number prefix ("1", "2.1", "A.") with its heading title on the same baseline
+            prev_text = merged[-1][1]
+            same_baseline = abs(cy - pcy) <= 3.5 and abs(ln.max_font_size - merged[-1][2]) <= 2.5
+            if same_baseline and -2.0 <= h_gap <= 32.0 and len(prev_text) <= 12 and re.match(r"^(?:\d+(?:\.\d+)*\.?|[A-Z]\.)$", prev_text):
+                new_bbox = (min(px0, x0), min(py0, y0), max(px1, x1), max(py1, y1))
+                merged[-1] = (
+                    new_bbox,
+                    f"{prev_text} {ln.text}",
+                    max(merged[-1][2], ln.max_font_size),
+                    merged[-1][3] or ln.is_bold,
+                )
+                continue
+        merged.append((ln.bbox, ln.text, ln.max_font_size, ln.is_bold))
+    return merged
+
+
+def _merge_consecutive_prose_elements(
+    ordered: list[tuple[float, float, float, float, str, object]],
+    *,
+    page_width: float,
+    body_font_size: float,
+) -> list[tuple[float, float, float, float, str, object]]:
+    """Merge consecutive single-line prose blocks (common in Korean HWP->PDF reports)
+    into clean natural paragraphs while preserving captions, lists, headings, and tables.
+    """
+    if len(ordered) <= 1:
+        return ordered
+    result: list[tuple[float, float, float, float, str, object]] = []
+    max_v_gap = max(12.0, body_font_size * 1.15)
+    for item in ordered:
+        y0, x0, y1, x1, kind, payload = item
+        if kind != "text" or not isinstance(payload, str):
+            result.append(item)
+            continue
+        if (
+            result
+            and result[-1][4] == "text"
+            and isinstance(result[-1][5], str)
+        ):
+            py0, px0, py1, px1, _pkind, prev_text = result[-1]
+            v_gap = y0 - py1
+            prev_is_caption = bool(_CAPTION_LINE_RE.match(prev_text.strip()))
+            curr_is_caption = bool(_CAPTION_LINE_RE.match(payload.strip()))
+            same_left = abs(x0 - px0) <= 22.0
+            # Previous line should span past the middle of the column/page (wrapped line, not a short title)
+            prev_looks_wrapped = (px1 - px0) >= min(page_width * 0.42, 240.0) or not prev_text.rstrip().endswith((".", "다.", "요.", "?", "!"))
+            if (
+                not prev_is_caption
+                and not curr_is_caption
+                and -2.0 <= v_gap <= max_v_gap
+                and same_left
+                and prev_looks_wrapped
+            ):
+                merged_text = _dehyphenate_join([prev_text, payload])
+                result[-1] = (
+                    min(py0, y0),
+                    min(px0, x0),
+                    max(py1, y1),
+                    max(px1, x1),
+                    "text",
+                    merged_text,
+                )
+                continue
+        result.append(item)
+    return result
+
+
+class FastPdfParserAdapter(ParserAdapter):
+    """Zero-JVM native PyMuPDF parser with heading inference, merged-cell flattening,
+    multi-page table stitching, Korean/LaTeX paragraph reconstruction, borderless table
+    recovery, multi-column reading order, and geometry-grounded Document IR emission.
+
+    Reads 100% from the shared single-pass ``PdfDocumentContext`` — zero redundant
+    ``fitz.open()``, ``get_text()``, ``get_drawings()``, or ``find_tables()`` calls.
+    """
+
+    name = "fast-pdf"
+
+    def parse(self, source: DocumentSource, config: WorkflowConfig) -> list[ParseCandidate]:
+        if not _is_pdf_source(source):
+            return []
+
+        ctx = get_pdf_context(source.path)
+        body_font_size = ctx.body_font_size
+        heading_size_ranks = list(ctx.heading_size_ranks)
+        running_furniture = _detect_running_furniture(ctx)
+
+        toc_level_map: dict[str, int] = {}
+        for level, title, _page in ctx.toc:
+            key = " ".join(title.split()).lower()
+            if key and key not in toc_level_map:
+                toc_level_map[key] = min(max(level, 1), 6)
+
+        table_regions: list[dict[str, object]] = []
+        table_label_pages: dict[str, int] = {}
+        table_label_positions: dict[str, dict[str, int]] = {}
+        global_table_index = 0
+        merged_cell_table_count = 0
+        borderless_table_count = 0
+        stitched_table_count = 0
+        multicolumn_pages: list[int] = []
+        heavy_pages: list[int] = list(ctx.heavy_page_numbers)
+        prev_heading_level = 0
+
+        # Track structured document stream across pages so continuation tables can be stitched cleanly.
+        # Each entry is a mutable dict representing a page marker or grounded element.
+        doc_stream: list[dict[str, object]] = []
+        last_table_entry: dict[str, object] | None = None
+
+        for page_index in range(1, ctx.page_count + 1):
+            profile = ctx.page_profiles[page_index - 1]
+            page_rect = fitz.Rect(0.0, 0.0, profile.width, profile.height)
+            if profile.is_multicolumn:
+                multicolumn_pages.append(page_index)
+
+            elements: list[tuple[float, float, float, float, str, object]] = []
+            table_rects: list[fitz.Rect] = []
+            table_rows_for_dedupe: list[list[list[object]]] = []
+            page_table_index = 0
+
+            # 1. Ruled tables from single-pass PdfDocumentContext
+            for cached_tbl in ctx.get_page_ruled_tables(page_index):
+                rect = fitz.Rect(cached_tbl.bbox)
+                page_table_index += 1
+                global_table_index += 1
+                if cached_tbl.has_spanning_cells:
+                    merged_cell_table_count += 1
+                    if page_index not in heavy_pages:
+                        heavy_pages.append(page_index)
+
+                normalized_rows = _flatten_merged_table_rows(
+                    cached_tbl.rows,
+                    cached_tbl.cells,
+                    cached_tbl.row_count,
+                    cached_tbl.col_count,
+                )
+                if not normalized_rows:
+                    continue
+                col_cnt = max((len(r) for r in normalized_rows), default=cached_tbl.col_count)
+                table_rects.append(rect)
+                table_rows_for_dedupe.append(normalized_rows)
+                table_payload: dict[str, object] = {
+                    "kind": "table",
+                    "table_id": f"p{page_index}-t{page_table_index}",
+                    "page": page_index,
+                    "pages": [page_index],
+                    "bbox": [float(rect.x0), float(rect.y0), float(rect.x1), float(rect.y1)],
+                    "rows": normalized_rows,
+                    "raw_rows": cached_tbl.rows,
+                    "cells": cached_tbl.cells,
+                    "raw_row_count": cached_tbl.row_count,
+                    "col_count": col_cnt,
+                    "has_spanning_cells": cached_tbl.has_spanning_cells,
+                    "label": cached_tbl.label_text,
+                    "extraction_mode": "merged_flattened" if cached_tbl.has_spanning_cells else "structured",
+                }
+                elements.append((rect.y0, rect.x0, rect.y1, rect.x1, "table", table_payload))
+                region: dict[str, object] = {
+                    "table_id": table_payload["table_id"],
+                    "page": page_index,
+                    "bbox": list(cached_tbl.bbox),
+                    "row_count": len(normalized_rows),
+                    "col_count": col_cnt,
+                    "extraction_mode": table_payload["extraction_mode"],
+                    "has_spanning_cells": cached_tbl.has_spanning_cells,
+                }
+                if cached_tbl.label_text:
+                    region["label"] = cached_tbl.label_text
+                    table_label_pages.setdefault(cached_tbl.label_text, page_index)
+                    pos = {"page": page_index, "region_index": page_table_index, "global_index": global_table_index}
+                    table_label_positions.setdefault(cached_tbl.label_text, pos)
+                    if cached_tbl.label_number:
+                        table_label_pages.setdefault(cached_tbl.label_number, page_index)
+                        table_label_positions.setdefault(cached_tbl.label_number, pos)
+                table_regions.append(region)
+
+            # 2. Borderless tables from single-pass PdfDocumentContext
+            for bt in ctx.get_page_borderless_tables(page_index):
+                bt_rect = fitz.Rect(bt.bbox)
+                if not bt.rows:
+                    continue
+                page_table_index += 1
+                global_table_index += 1
+                borderless_table_count += 1
+                col_cnt = max((len(r) for r in bt.rows), default=0)
+                table_rects.append(bt_rect)
+                table_rows_for_dedupe.append(bt.rows)
+                bt_payload: dict[str, object] = {
+                    "kind": "table",
+                    "table_id": f"p{page_index}-t{page_table_index}",
+                    "page": page_index,
+                    "pages": [page_index],
+                    "bbox": [float(bt_rect.x0), float(bt_rect.y0), float(bt_rect.x1), float(bt_rect.y1)],
+                    "rows": bt.rows,
+                    "raw_rows": bt.rows,
+                    "cells": [],
+                    "raw_row_count": len(bt.rows),
+                    "col_count": col_cnt,
+                    "has_spanning_cells": False,
+                    "label": None,
+                    "extraction_mode": "borderless",
+                }
+                elements.append((bt_rect.y0, bt_rect.x0, bt_rect.y1, bt_rect.x1, "table", bt_payload))
+                table_regions.append(
+                    {
+                        "table_id": bt_payload["table_id"],
+                        "page": page_index,
+                        "bbox": bt_payload["bbox"],
+                        "row_count": len(bt.rows),
+                        "col_count": col_cnt,
+                        "extraction_mode": "borderless",
+                    }
+                )
+
+            # 3. Cached text blocks: filter tables & running footers, merge same-line fragments
+            cached_blocks = ctx.page_blocks[page_index - 1] if page_index - 1 < len(ctx.page_blocks) else ()
+            page_non_table_lines: list[object] = []
+            for block in cached_blocks:
+                rect = fitz.Rect(block.bbox)
+                if _is_noise_margin_block(
+                    rect,
+                    page_rect,
+                    config.layout_first_skip_top_margin,
+                    config.layout_first_skip_bottom_margin,
+                ):
+                    continue
+                if table_rects:
+                    should_drop, _, _ = _should_drop_text_block_for_table_overlap(rect, table_rects)
+                    if should_drop:
+                        continue
+                for line in block.lines:
+                    line_rect = fitz.Rect(line.bbox)
+                    if table_rects:
+                        drop_line, _, _ = _should_drop_text_block_for_table_overlap(line_rect, table_rects)
+                        if drop_line:
+                            continue
+                    if _is_page_margin_footer(
+                        line.text,
+                        line_rect.y0,
+                        line_rect.y1,
+                        profile.height,
+                        running_furniture,
+                        page_index,
+                    ):
+                        continue
+                    page_non_table_lines.append(line)
+
+            merged_lines = _merge_same_line_fragments(page_non_table_lines)
+            for line_bbox, line_text, max_size, is_bold in merged_lines:
+                line_rect = fitz.Rect(line_bbox)
+                if _looks_like_duplicate_table_header(
+                    line_text, table_rows_for_dedupe, line_rect, table_rects
+                ):
+                    continue
+                h_level = _infer_heading_level(
+                    line_text,
+                    max_size,
+                    is_bold,
+                    body_font_size,
+                    heading_size_ranks,
+                    toc_level_map,
+                    running_furniture=running_furniture,
+                )
+                if h_level > 0:
+                    if prev_heading_level > 0 and h_level > prev_heading_level + 1:
+                        h_level = prev_heading_level + 1
+                    elif prev_heading_level == 0 and h_level >= 4:
+                        h_level = 1
+                    prev_heading_level = h_level
+                    elements.append(
+                        (
+                            line_rect.y0,
+                            line_rect.x0,
+                            line_rect.y1,
+                            line_rect.x1,
+                            "heading",
+                            {"level": h_level, "text": line_text},
+                        )
+                    )
+                elif _FAST_LIST_LINE_RE.match(line_text):
+                    elements.append(
+                        (
+                            line_rect.y0,
+                            line_rect.x0,
+                            line_rect.y1,
+                            line_rect.x1,
+                            "list",
+                            line_text,
+                        )
+                    )
+                else:
+                    elements.append(
+                        (
+                            line_rect.y0,
+                            line_rect.x0,
+                            line_rect.y1,
+                            line_rect.x1,
+                            "text",
+                            line_text,
+                        )
+                    )
+
+            ordered = _order_page_elements(
+                elements,
+                page_width=profile.width,
+                is_multicolumn=profile.is_multicolumn,
+            )
+            ordered = _merge_consecutive_prose_elements(
+                ordered,
+                page_width=profile.width,
+                body_font_size=body_font_size,
+            )
+
+            # Check if the first element on this page continues the last table from the previous page!
+            page_marker_added = False
+            for idx_el, (y0, x0, y1, x1, kind, payload) in enumerate(ordered):
+                if (
+                    idx_el == 0
+                    and kind == "table"
+                    and isinstance(payload, dict)
+                    and last_table_entry is not None
+                    and config.layout_first_merge_multipage_tables
+                    and last_table_entry["pages"][-1] == page_index - 1
+                    and last_table_entry["col_count"] == payload["col_count"]
+                    and y0 <= profile.height * 0.22
+                    and not payload.get("label")
+                ):
+                    new_rows = list(payload["rows"])
+                    prev_header = last_table_entry["rows"][0] if last_table_entry["rows"] else []
+                    prev_header_norm = [_clean_cell(c).lower() for c in prev_header]
+                    first_new_norm = [_clean_cell(c).lower() for c in new_rows[0]] if new_rows else []
+                    is_repeated_header = bool(first_new_norm) and first_new_norm == prev_header_norm
+                    # Only stitch if it's NOT a brand-new spanned-header table (unless repeating the same header)
+                    if is_repeated_header or not payload["has_spanning_cells"]:
+                        rows_to_append = new_rows[1:] if is_repeated_header else new_rows
+                        last_table_entry["rows"].extend(rows_to_append)
+                        last_table_entry["pages"].append(page_index)
+                        stitched_table_count += 1
+                        continue
+
+                if not page_marker_added and ctx.page_count > 1:
+                    doc_stream.append({"kind": "page_marker", "page": page_index})
+                    page_marker_added = True
+
+                if kind == "table" and isinstance(payload, dict):
+                    doc_stream.append(payload)
+                    last_table_entry = payload
+                elif kind == "heading" and isinstance(payload, dict):
+                    doc_stream.append(
+                        {
+                            "kind": "heading",
+                            "page": page_index,
+                            "bbox": [float(x0), float(y0), float(x1), float(y1)],
+                            "level": payload["level"],
+                            "text": payload["text"],
+                        }
+                    )
+                    last_table_entry = None
+                else:
+                    doc_stream.append(
+                        {
+                            "kind": kind,
+                            "page": page_index,
+                            "bbox": [float(x0), float(y0), float(x1), float(y1)],
+                            "text": str(payload),
+                        }
+                    )
+                    last_table_entry = None
+
+        # Render final Markdown and compact IR elements from unified doc_stream
+        content_parts: list[str] = []
+        ir_elements: list[dict[str, object]] = []
+        for entry in doc_stream:
+            kind = entry["kind"]
+            if kind == "page_marker":
+                content_parts.append(f"<!-- page {entry['page']} -->")
+                continue
+            if kind == "heading":
+                lvl = int(entry["level"])
+                txt = str(entry["text"])
+                content_parts.append(f"{'#' * lvl} {txt}")
+                ir_elements.append(
+                    {
+                        "kind": "heading",
+                        "page": entry["page"],
+                        "bbox": entry["bbox"],
+                        "level": lvl,
+                        "text": txt,
+                    }
+                )
+            elif kind == "table":
+                rows = entry["rows"]
+                if (
+                    config.layout_first_table_format.lower() == "html"
+                    and entry.get("has_spanning_cells")
+                    and len(entry.get("pages", [])) == 1
+                ):
+                    rendered = _rows_to_html(
+                        entry["raw_rows"],
+                        cells=entry["cells"],
+                        row_count=entry["raw_row_count"],
+                        col_count=entry["col_count"],
+                    )
+                else:
+                    rendered = _rows_to_markdown(rows)
+                if rendered:
+                    content_parts.append(rendered)
+                    ir_elements.append(
+                        {
+                            "kind": "table",
+                            "table_id": entry["table_id"],
+                            "page": entry["page"],
+                            "pages": list(entry["pages"]),
+                            "bbox": entry["bbox"],
+                            "headers": list(rows[0]) if rows else [],
+                            "rows": [list(r) for r in rows[1:]] if len(rows) > 1 else [],
+                            "row_count": len(rows),
+                            "col_count": entry["col_count"],
+                            "has_spanning_cells": bool(entry.get("has_spanning_cells")),
+                            "label": entry.get("label"),
+                            "text": rendered,
+                        }
+                    )
+            else:
+                txt = str(entry["text"])
+                content_parts.append(txt)
+                ir_elements.append(
+                    {
+                        "kind": kind,
+                        "page": entry["page"],
+                        "bbox": entry["bbox"],
+                        "text": txt,
+                    }
+                )
+
+        content = "\n\n".join(part for part in content_parts if part.strip())
+        if not content.strip():
+            return []
+        return [
+            ParseCandidate(
+                parser_name=self.name,
+                content=content,
+                format_name="md",
+                metadata={
+                    "page_count": ctx.page_count,
+                    "table_count": len(table_regions),
+                    "merged_cell_table_count": merged_cell_table_count,
+                    "borderless_table_count": borderless_table_count,
+                    "stitched_table_count": stitched_table_count,
+                    "borderless_tables_already_applied": True,
+                    "multicolumn_pages": multicolumn_pages,
+                    "heavy_pages": sorted(set(heavy_pages)),
+                    "layout_engine": "pymupdf-fast",
+                    "table_regions": table_regions,
+                    "table_label_pages": table_label_pages,
+                    "table_label_positions": table_label_positions,
+                    "table_format": "markdown",
+                    "ir_elements": ir_elements,
+                },
+                source_path=source.path,
+            )
+        ]
+
+
 def build_default_parser_registry() -> ParserRegistry:
     return ParserRegistry(
         [
+            FastPdfParserAdapter(),
             LayoutFirstPdfParserAdapter(),
             OpenDataLoaderPdfParserAdapter(),
             LocalTextParserAdapter(),
