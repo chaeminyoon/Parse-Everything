@@ -164,3 +164,14 @@ def test_ocr_routing_requires_applied_ocr(tmp_path, monkeypatch):
     assert (
         route_document(source, "fast-pdf", WorkflowConfig()).preferred == "source-text"
     )
+
+
+def test_single_pipe_is_not_a_table_row():
+    from parsing_agent.evaluation import calculate_table_structure_consistency
+
+    raw = "|\n| a | b |\n|---|---|\n| 1 | 2 |\n"
+    assert (
+        Revision.build(raw).consistency()
+        == calculate_table_structure_consistency(raw)
+        == 1
+    )

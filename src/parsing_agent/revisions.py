@@ -151,7 +151,14 @@ class Revision:
     def consistency(self):
         from parsing_agent.evaluation import calculate_table_structure_consistency
 
-        if any(r.kind not in ("table", "space") and "|" in r.raw for r in self.regions):
+        if any(
+            (r.kind != "table" and "|" in r.raw)
+            or (
+                r.kind == "table"
+                and any(line.strip() == "|" for line in r.raw.splitlines())
+            )
+            for r in self.regions
+        ):
             return calculate_table_structure_consistency(self.render())
         scores = [r.consistency for r in self.regions if r.consistency is not None]
         return sum(scores) / len(scores) if scores else 1.0

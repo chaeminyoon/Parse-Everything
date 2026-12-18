@@ -31,7 +31,7 @@ uv run --frozen --extra dev --with-requirements service/requirements.txt python 
 uv run --frozen --extra dev --with-requirements service/requirements.txt uvicorn service.api:create_app --factory --host 127.0.0.1 --workers 1
 ```
 
-Use the same token in the client shell. POST /documents returns a run ID, Markdown, IR, verification and decision. GET /metrics reports completed runs, review counts and mean processing time. The feedback endpoint records human decisions separately and does not modify the document or train a model.
+Use the same token in the client shell. POST /documents returns a run ID, Markdown, IR, verification and decision. GET /metrics reports completed runs, review counts and mean processing time. The feedback endpoint stores human decisions. They inform future parser selection as described below. They never edit the submitted document.
 
 ```bash
 curl -fsS -H "Authorization: Bearer $PARSE_LOCAL_TOKEN" -H "Content-Type: application/pdf" --data-binary @benchmarks/gt_pdfs/03_bordered_table.pdf http://127.0.0.1:8000/documents
@@ -45,3 +45,21 @@ curl -fsS -H "Authorization: Bearer $PARSE_LOCAL_TOKEN" -H "Content-Type: applic
 ```
 
 Keep the server on loopback. External deployment requires isolation for untrusted inputs, access controls, quotas and retention management.
+
+## Document revisions
+
+Every accepted parser or repair output enters the workflow as an immutable revision. Its ordered regions preserve page markers, text, headings, tables and whitespace. Joining all raw strings reproduces the Markdown, including line endings. The IR JSON exposes both these regions and structured elements. The native parser can attach bounding boxes. Link-only figure enrichment retains that geometry. Content changes invalidate stale coordinates.
+
+The existing parser and repair interfaces still exchange Markdown. The workflow scans that string for region boundaries after each edit. It reuses regions by page, type and exact raw content, including their word and numeric counts, table grids and column consistency. Identical blocks may share results. Changed indices identify cache misses, so moving an identical block can reuse its measurements. The document digest still covers order. The evaluator keeps at most 512 grid-pair scores per run. Document-wide coverage, order, table matching, quality gates and any configured judge are evaluated again. Ambiguous pipe syntax uses a whole-text consistency check. Inspect revision summaries in evaluation snapshots to see reuse before final formatting.
+
+## Adaptive PDF routing
+
+Default routing records the profile, page statistics, reason, selected parser and candidate comparisons under `routing`. Short forms have up to four pages, ruling on at least 75% of pages and at least 1,000 extracted characters per page on average. The workflow compares layout-first-pdf and fast-pdf on these documents. Ranking uses initial auto-accept eligibility, passing numeric retention, total score and numeric retention, in that order. The preferred parser wins ties. Repairs happen after selection, so final scores can still regress. Scan routing uses source-text when OCR was applied successfully. Other profiles normally start with fast-pdf. The CLI accepts `--fixed-parser` or an explicit `--parsers` list to disable profile overrides.
+
+## Review-based learning
+
+For a controlled comparison, submit the same file to `POST /documents?parser=fast-pdf` and `POST /documents?parser=layout-first-pdf`. Review each output against the original and post its own decision. The API stores the actual parser used, PDF digest and profile. The authenticated `GET /policy` response lists [approvals, rejections] per profile and parser. Only the latest verdict for each unique digest, profile and parser counts. Earlier runs without features are excluded.
+
+Automatic routing excludes the current PDF digest. Within a profile each parser needs five or more distinct reviewed PDFs. A difference of at least 0.15 in smoothed approval rates, (approvals + 1) / (reviews + 2), activates a preference. A layout preference triggers comparison and a fast preference starts with fast-pdf. Final verification remains mandatory. Set PARSE_LEARN=0 to disable feedback influence. The policy uses local decisions only. Notes, automatic decisions and benchmark scores are excluded. It does not fine-tune model weights. Thresholds are initial heuristics. Evaluate on held-out human reviews before relying on them.
+
+See the [paired public PDF evaluation](../benchmarks/results/PUBLIC_PDF_COMPARISON.md).
