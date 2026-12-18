@@ -20,6 +20,7 @@
 
 <p align="center">
   <a href="#모든-rag-파이프라인이-숨기고-있는-문제">왜 필요한가</a> ·
+  <a href="#실제-파싱-결과-가장-어려운-구간">실제 파싱 결과</a> ·
   <a href="#벤치마크">벤치마크</a> ·
   <a href="#빠른-시작">빠른 시작</a> ·
   <a href="#동작-구조">동작 구조</a> ·
@@ -52,7 +53,120 @@ Decision: auto_accept  (confidence=0.949, priority=none)
 
 ---
 
+## 실제 파싱 결과: 가장 어려운 구간
+
+기존 단발 파서가 가장 자주 깨지는 실제 문서 구간을 무편집 출력으로 비교했습니다.
+
+### 1. 다단 병합 헤더 + 5페이지에 걸친 분할 기술 표
+**입력**: `CO-OPS_Measurement_Spec.pdf` (NOAA, 12페이지) — 5개 열을 가로지르는 2단 병합 헤더, 셀 내부 다중 불릿, 그리고 반복 바닥글을 끼고 **1~5페이지에 걸쳐 이어지는 대형 표**.
+**실측 결과**: `0.56 s` · `5페이지 -> 1개 연속 표 병합` · `헤더-수치 바인딩 1.000` · `298개 헤더-수치 쌍`
+
+<table>
+<tr>
+<td width="44%" valign="top">
+<strong>원본 PDF (5페이지 표 중 1페이지)</strong><br/><br/>
+<img src="docs/images/showcase/coops_p1.png" alt="NOAA CO-OPS 1페이지 병합 헤더 표 원본">
+</td>
+<td width="56%" valign="top">
+<strong>실제 파싱 결과 (발췌)</strong>
+
+```markdown
+## Section 1: NWLON, PORTS and Short Term Water Level Sensors
+
+| ... / Measurement Parameter | ... / Sensor Type | ... / Sensor Manufacturer & Model | ... / Estimated Accuracy |
+| --- | --- | --- | --- |
+| Water Level (Primary) | Air Acoustic Sensor Mounted in Protective Well | Aquatrak3003-XCR-4 Model 3000 Transducer with Model 4110 Controller | Relative to Datum ± 0.02 m (Individual) ± 0.005 m (monthly means) |
+| Water Level (Primary) | Pressure - Dual Orifice Bubbler | Two (2) Paroscientific Digiquartz® Intelligent Transmitters - Model # 6000-30G | Relative to Datum ± 0.02 m (Individual) ± 0.005 m (monthly means) |
+| ... (2~5페이지 반복 바닥글 제거 후 나머지 14행 연속 병합) |
+```
+
+- BFS `colspan`/`rowspan` 평탄화로 상위 헤더와 하위 열 이름의 연결을 유지합니다.
+- 페이지 경계의 반복 바닥글(`Updated 12/2025`, `Page N`)을 제거하고 하나의 표로 잇습니다.
+
+</td>
+</tr>
+</table>
+
+### 2. 한국어 HWP 변환 PDF: 통계 표 + 내장 차트 자동 크롭
+**입력**: `coastal-hazard-report-sample.pdf` (24페이지) — 한글(HWP)에서 PDF로 변환된 공공 보고서로, 일반 파서에서는 문단 줄바꿈이 조각나고 내장 차트가 누락되기 쉽습니다.
+**실측 결과**: `0.315 s` · `TEDS-lite 1.000` · `표 15개 / 헤더-수치 쌍 366개` · `그림 7개 자동 크롭` · `Decision: auto_accept`
+
+<table>
+<tr>
+<td width="44%" valign="top">
+<strong>원본 PDF (11페이지)</strong><br/><br/>
+<img src="docs/images/showcase/kr_p11.png" alt="한국어 연안재해 보고서 11페이지 표와 차트">
+</td>
+<td width="56%" valign="top">
+<strong>실제 파싱 Markdown + 자동 크롭된 그림</strong>
+
+```markdown
+<표 5> 읍면동별 위험도 순위
+
+| 순위 | 지역 | 격자 수 | 평균 등급 | 고위험 격자 수 | 고위험 비율(%) |
+| --- | --- | --- | --- | --- | --- |
+| 1 | 남천2동 | 56 | 3.25 | 12 | 21.4 |
+| 2 | 민락동 | 172 | 3.13 | 28 | 16.3 |
+| 3 | 광안2동 | 66 | 3.15 | 10 | 15.2 |
+| 4 | 남천1동 | 70 | 3.1 | 6 | 8.6 |
+
+<그림 4> 지역별 고위험 격자 비율 상위
+
+![<그림 4> 지역별 고위험 격자 비율 상위](figures/p11_fig1.png)
+
+## 4.2 고위험 지역 요인 프로파일
+```
+
+<strong>자동 추출된 <code>figures/p11_fig1.png</code>:</strong><br/>
+<img src="docs/images/showcase/kr_p11_fig1.png" width="320" alt="11페이지에서 자동 크롭된 차트">
+
+</td>
+</tr>
+</table>
+
+### 3. 270도 회전된 한·영 처방전 사진: OCR + 고신뢰 오탐 차단
+**입력**: 옆으로 270도 누운 한·영 혼합 처방전 이미지 (`500mg`, `650mg`, `30mg` 약물 용량 포함).
+
+<table>
+<tr>
+<td width="38%" valign="top">
+<strong>원본 270도 회전 입력 이미지</strong><br/><br/>
+<img src="docs/images/showcase/rx_rotated.png" alt="270도 회전된 한영 처방전 이미지">
+</td>
+<td width="62%" valign="top">
+<strong>Tesseract (4.47 s · 신뢰도 90.5% — 고신뢰 오탐 적발!)</strong>
+
+```text
+3. Ambroxol 30078 Tablet | 18/19 | 1 일 3 회 | 5 일 분
+-> Decision: human_review (priority=high)
+-> Reasons:  clinical_dosage_invariant_violation
+```
+OCR 평균 신뢰도가 **90.5%**로 높게 나와도, 도메인 불변식이 `30mg -> 30078` 손상을 적발해 자동 처리를 차단합니다.
+
+<strong>Apple M5 Vision (0.57 s · 신뢰도 100.0% — 오타 0개)</strong>
+
+```text
+처방전 (MEDICAL PRESCRIPTION)
+발행기관: 서울중앙내과의원 (Seoul Central Clinic)
+교부일자: 2026-05-12 | 환자성명: 홍길동 (Hong Gil Dong)
+질병분류기호: J03.9 (Acute Tonsillitis)
+1. Amoxicillin 500mg Capsule | 1회 1캡슐 | 1일 3회 | 7일분
+2. Acetaminophen 650mg Tablet | 1회 1정 | 1일 3회 | 5일분
+3. Ambroxol 30mg Tablet | 1회 1정 | 1일 3회 | 5일분
+-> Decision: auto_accept (confidence=1.000, priority=none)
+```
+
+</td>
+</tr>
+</table>
+
+---
+
 ## 벤치마크
+
+<p align="center">
+  <img src="docs/images/showcase/benchmark_chart.svg" alt="Parse Everything 속도 및 정식 TEDS 표 정확도 비교 차트">
+</p>
 
 ### 단발 오픈소스 파서 대비 더 빠르고 더 정확합니다
 

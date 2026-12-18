@@ -20,6 +20,7 @@
 
 <p align="center">
   <a href="#the-problem-every-rag-pipeline-hides">Why</a> ·
+  <a href="#real-parse-showcase-the-hardest-parts">Showcase</a> ·
   <a href="#benchmarks">Benchmarks</a> ·
   <a href="#quickstart">Quickstart</a> ·
   <a href="#how-it-works">Architecture</a> ·
@@ -52,7 +53,120 @@ Decision: auto_accept  (confidence=0.949, priority=none)
 
 ---
 
+## Real Parse Showcase: The Hardest Parts
+
+Real, unedited outputs on the exact edge cases where single-pass parsers break.
+
+### 1. Multi-Level Merged Headers + 5-Page Stitched Engineering Table
+**Input**: `CO-OPS_Measurement_Spec.pdf` (NOAA, 12 pages) — a 2-level merged header spanning 5 columns, bulleted multi-line cells, and one table broken across **pages 1–5** with repeating footers.
+**Result**: `0.56 s` · `5 pages -> 1 stitched table` · `header_numeric_binding = 1.000` · `298 header-numeric pairs`
+
+<table>
+<tr>
+<td width="44%" valign="top">
+<strong>Original PDF (Page 1 of 5-page table)</strong><br/><br/>
+<img src="docs/images/showcase/coops_p1.png" alt="NOAA CO-OPS Measurement Spec Page 1 with merged header table">
+</td>
+<td width="56%" valign="top">
+<strong>Actual Parsed Output (excerpt)</strong>
+
+```markdown
+## Section 1: NWLON, PORTS and Short Term Water Level Sensors
+
+| ... / Measurement Parameter | ... / Sensor Type | ... / Sensor Manufacturer & Model | ... / Estimated Accuracy |
+| --- | --- | --- | --- |
+| Water Level (Primary) | Air Acoustic Sensor Mounted in Protective Well | Aquatrak3003-XCR-4 Model 3000 Transducer with Model 4110 Controller | Relative to Datum ± 0.02 m (Individual) ± 0.005 m (monthly means) |
+| Water Level (Primary) | Pressure - Dual Orifice Bubbler | Two (2) Paroscientific Digiquartz® Intelligent Transmitters - Model # 6000-30G | Relative to Datum ± 0.02 m (Individual) ± 0.005 m (monthly means) |
+| ... (14 more rows stitched seamlessly across pages 2-5 with footers stripped) |
+```
+
+- Parent header preserved across all columns via BFS `colspan`/`rowspan` flattening.
+- Repeating page footers (`Updated 12/2025`, `Page N`) stripped automatically.
+
+</td>
+</tr>
+</table>
+
+### 2. Korean HWP-to-PDF Report: Structured Table + Auto-Cropped Chart
+**Input**: `coastal-hazard-report-sample.pdf` (24 pages) — Korean statistical tables alongside embedded vector/raster charts where standard parsers drop figures and split sentences mid-line.
+**Result**: `0.315 s` · `TEDS-lite = 1.000` · `15 tables / 366 header-numeric pairs` · `7 figures cropped` · `Decision: auto_accept`
+
+<table>
+<tr>
+<td width="44%" valign="top">
+<strong>Original PDF (Page 11)</strong><br/><br/>
+<img src="docs/images/showcase/kr_p11.png" alt="Korean coastal hazard report page 11 with table and chart">
+</td>
+<td width="56%" valign="top">
+<strong>Actual Parsed Markdown + Auto-Cropped Figure</strong>
+
+```markdown
+<표 5> 읍면동별 위험도 순위
+
+| 순위 | 지역 | 격자 수 | 평균 등급 | 고위험 격자 수 | 고위험 비율(%) |
+| --- | --- | --- | --- | --- | --- |
+| 1 | 남천2동 | 56 | 3.25 | 12 | 21.4 |
+| 2 | 민락동 | 172 | 3.13 | 28 | 16.3 |
+| 3 | 광안2동 | 66 | 3.15 | 10 | 15.2 |
+| 4 | 남천1동 | 70 | 3.1 | 6 | 8.6 |
+
+<그림 4> 지역별 고위험 격자 비율 상위
+
+![<그림 4> 지역별 고위험 격자 비율 상위](figures/p11_fig1.png)
+
+## 4.2 고위험 지역 요인 프로파일
+```
+
+<strong>Auto-extracted <code>figures/p11_fig1.png</code>:</strong><br/>
+<img src="docs/images/showcase/kr_p11_fig1.png" width="320" alt="Auto-cropped chart figure from page 11">
+
+</td>
+</tr>
+</table>
+
+### 3. 270-Degree Sideways Prescription Photo: OCR + Silent-Corruption Guard
+**Input**: Sideways 270-degree bilingual Korean/English prescription photo with clinical drug dosages (`500mg`, `650mg`, `30mg`).
+
+<table>
+<tr>
+<td width="38%" valign="top">
+<strong>Original 270-deg Sideways Input</strong><br/><br/>
+<img src="docs/images/showcase/rx_rotated.png" alt="270-degree rotated Korean and English prescription image">
+</td>
+<td width="62%" valign="top">
+<strong>Tesseract (4.47 s · 90.5% conf — Silent Error Caught!)</strong>
+
+```text
+3. Ambroxol 30078 Tablet | 18/19 | 1 일 3 회 | 5 일 분
+-> Decision: human_review (priority=high)
+-> Reasons:  clinical_dosage_invariant_violation
+```
+Even at **90.5% OCR confidence**, the domain invariant catches `30mg -> 30078` and blocks auto-processing.
+
+<strong>Apple M5 Vision (0.57 s · 100.0% conf — 0 Errors)</strong>
+
+```text
+처방전 (MEDICAL PRESCRIPTION)
+발행기관: 서울중앙내과의원 (Seoul Central Clinic)
+교부일자: 2026-05-12 | 환자성명: 홍길동 (Hong Gil Dong)
+질병분류기호: J03.9 (Acute Tonsillitis)
+1. Amoxicillin 500mg Capsule | 1회 1캡슐 | 1일 3회 | 7일분
+2. Acetaminophen 650mg Tablet | 1회 1정 | 1일 3회 | 5일분
+3. Ambroxol 30mg Tablet | 1회 1정 | 1일 3회 | 5일분
+-> Decision: auto_accept (confidence=1.000, priority=none)
+```
+
+</td>
+</tr>
+</table>
+
+---
+
 ## Benchmarks
+
+<p align="center">
+  <img src="docs/images/showcase/benchmark_chart.svg" alt="Parse Everything latency and True TEDS table accuracy comparison chart">
+</p>
 
 ### Faster and More Accurate Than Single-Pass Parsers
 
