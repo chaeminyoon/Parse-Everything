@@ -81,3 +81,21 @@ export OMP_THREAD_LIMIT=1 PARSING_AGENT_MULTICORE_WORKERS=1
 uv run --frozen --extra dev python -m benchmarks.real_corpus /path/to/mof mof.jsonl --workers 2
 uv run --frozen --extra dev python -m benchmarks.check_mof mof.jsonl
 ```
+
+### Selective table recovery
+
+The [paired measurements](../benchmarks/results/mof_selective.csv) compare f6c1cea with c3c6c0f on the three PDFs in the Korean manifest. Native PyMuPDF detections are detached from the page and cached in the document context. A completed empty detection is reusable. Exceptions leave the page eligible for retry. Vector-derived tables are kept separate from native detections. Long PDFs use smaller work units so free workers can pick up later pages. Results are assembled in page order.
+
+Cross-parser fusion ranks current tables first. If the best possible score of 1 cannot beat a current match by the required margin, it skips alternate work for that reference. For mapped references the layout parser visits only pages containing unresolved grids. Identical grids on multiple pages keep all matches. The existing reference extraction limit is 40 pages. Unmapped references and engines without page selection retain whole-document fallback. Direct table swaps can patch IR regions. Insertions and mixed edits retain the text adapter.
+
+To reproduce single-worker measurements, use the new benchmark module in both runs, setting PYTHONPATH to the desired checkout's src directory followed by the current repository root. Use a fresh process and output file per run.
+
+```bash
+export OMP_THREAD_LIMIT=1
+PYTHONPATH="$PWD/src:$PWD" .venv/bin/python -m benchmarks.profile_tables /path/to/mof results.jsonl
+.venv/bin/python -m benchmarks.check_mof results.jsonl
+```
+
+The single-worker harness counts calls to Page.find_tables and repeat visits to the same PDF page. Two runs per version preserved all three output hashes, scores, table counts, coverage and decisions. The 70-page plan fell from 112 calls to 45 with zero repeat visits. Mean elapsed time fell from 20.11 to 15.17 seconds on that input. Aggregate elapsed time fell 13.5%. The 65-page and 192-page inputs took 6.4% and 0.3% longer respectively. Background work overlapped some timings. These few runs establish the call reduction more reliably than the latency change.
+
+Four-worker checks used PARSING_AGENT_MULTICORE_WORKERS=4 and benchmarks.real_corpus.measure sequentially on 67503-2, 38158-2 and 38158-3 in fresh processes. The original version took 18.27 seconds total in one pass. Revised passes took 17.97 and 15.60 seconds. Hashes and decisions matched. Worker counts are independent of the single-worker call instrumentation.

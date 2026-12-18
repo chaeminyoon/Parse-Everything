@@ -1,0 +1,4 @@
+id,before1_ms,before2_ms,after1_ms,after2_ms,after_four_workers_ms,before_four_workers_ms,after_four_workers_repeat_ms,before_calls,after_calls,before_duplicate,after_duplicate
+38158-2,8211.31,8114.87,7507.98,9869.97,3144.7,3334.94,2557.81,44,44,0,0
+38158-3,4710.24,3898.03,3620.93,5010.65,2961.55,2543.76,2584.69,29,29,0,0
+67503-2,20720.57,19490.61,13746.34,16591.04,11862.45,12388.85,10459.43,112,45,42,0
