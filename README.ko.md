@@ -36,7 +36,11 @@
 **Parse Everything은 깨진 결과가 RAG 벡터 DB나 업무 시스템에 들어가기 전에 스스로 멈춥니다.**
 
 <p align="center">
-  <img src="docs/images/showcase/card_rx_hook.png" alt="270도 회전 처방전: Tesseract 30mg->30078 오인식을 도메인 불변식이 차단 vs Apple M5 Vision 0.57초 오타 0개 자동 승인" width="100%">
+  <img src="docs/images/showcase/card_rx_hook.png" alt="270도 회전 처방전: Tesseract 30mg->30078 오인식을 도메인 불변식이 차단 vs Apple M5 Vision 0.57초 무편집 출력 자동 승인" width="100%">
+</p>
+
+<p align="center">
+  <img src="docs/images/showcase/card_real_rx_photo.png" alt="실제 구겨진 손글씨 처방전 사진(Wikimedia): Tesseract와 Apple M5 Vision 무편집 출력 비교 및 안전한 human_review 격리" width="100%">
 </p>
 
 **이런 팀을 위해 만들었습니다:**

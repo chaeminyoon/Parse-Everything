@@ -36,7 +36,11 @@ Most parsers return **silent success** even when a financial table drops a digit
 **Parse Everything catches its own mistakes before they enter your RAG index or database.**
 
 <p align="center">
-  <img src="docs/images/showcase/card_rx_hook.png" alt="270-degree rotated prescription: Tesseract 30mg to 30078 blocked by clinical dosage invariant vs Apple M5 Vision 0.57s 0 errors auto-accept" width="100%">
+  <img src="docs/images/showcase/card_rx_hook.png" alt="270-degree rotated prescription: Tesseract 30mg to 30078 blocked by clinical dosage invariant vs Apple M5 Vision 0.57s verbatim output auto-accept" width="100%">
+</p>
+
+<p align="center">
+  <img src="docs/images/showcase/card_real_rx_photo.png" alt="Real Wikimedia crumpled handwritten prescription photo: verbatim Tesseract vs Apple M5 Vision output, both safely routed to human_review" width="100%">
 </p>
 
 **Built for teams who cannot afford silent extraction errors:**
