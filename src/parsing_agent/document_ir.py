@@ -5,22 +5,27 @@ JSON representation of every heading, paragraph, list item, table (with cell-lev
 header-to-numeric pairs), and extracted figure — each linked to its enclosing
 section heading and source PDF ``(page, bbox)`` coordinates.
 """
+
 from __future__ import annotations
 
-from dataclasses import dataclass, field
 import re
+from dataclasses import dataclass, field
 from typing import Any
 
 from parsing_agent.models import DocumentSource, ParseCandidate
-from parsing_agent.table_metrics import parse_markdown_table_grid
+from parsing_agent.revisions import Revision, synchronize
 
-_NUMBER_RE = re.compile(r"(?<![A-Za-z0-9])[+−-]?\d+(?:,\d{3})*(?:\.\d+)?%?(?![A-Za-z0-9])")
+_NUMBER_RE = re.compile(
+    r"(?<![A-Za-z0-9])[+−-]?\d+(?:,\d{3})*(?:\.\d+)?%?(?![A-Za-z0-9])"
+)
 _PAGE_MARKER_RE = re.compile(r"^\s*<!--\s*page\s+(\d+)\s*-->\s*$")
 _HEADING_RE = re.compile(r"^\s{0,3}(#{1,6})\s+(.+?)\s*#*\s*$")
 _LIST_RE = re.compile(r"^\s*(?:[-*+•·◦▪●]|\d+[.)])\s+")
 
 
-def _extract_header_numeric_pairs(headers: list[str], rows: list[list[str]]) -> list[dict[str, Any]]:
+def _extract_header_numeric_pairs(
+    headers: list[str], rows: list[list[str]]
+) -> list[dict[str, Any]]:
     pairs: list[dict[str, Any]] = []
     for r_idx, row in enumerate(rows):
         row_label = str(row[0]).strip() if row else ""
@@ -132,6 +137,7 @@ class DocumentIR:
     elements: list[IRElement]
     tables: list[IRTable]
     figures: list[IRFigure]
+    revision: Revision | None = None
 
     def to_dict(self) -> dict[str, Any]:
         headings = [
@@ -148,6 +154,13 @@ class DocumentIR:
         ]
         grounded_elements = sum(1 for el in self.elements if el.bbox is not None)
         return {
+            "revision": self.revision.report() if self.revision else None,
+            "regions": [
+                {"kind": r.kind, "page": r.page, "sha256": r.digest, "raw": r.raw}
+                for r in self.revision.regions
+            ]
+            if self.revision
+            else [],
             "schema_version": "1.0",
             "source_file": self.source_file,
             "media_type": self.media_type,
@@ -159,7 +172,9 @@ class DocumentIR:
                 "table_count": len(self.tables),
                 "figure_count": len(self.figures),
                 "grounded_bbox_elements": grounded_elements,
-                "header_numeric_pairs": sum(len(t.header_numeric_pairs) for t in self.tables),
+                "header_numeric_pairs": sum(
+                    len(t.header_numeric_pairs) for t in self.tables
+                ),
             },
             "headings": headings,
             "tables": [t.to_dict() for t in self.tables],
@@ -176,42 +191,17 @@ class DocumentIR:
         }
 
 
-def _build_elements_from_markdown(content: str) -> list[dict[str, Any]]:
-    raw_elements: list[dict[str, Any]] = []
-    lines = content.splitlines()
-    current_page: int | None = 1 if "<!-- page " in content else None
-    idx = 0
+def _build_elements_from_revision(revision: Revision) -> list[dict[str, Any]]:
+    raw_elements = []
+    first_page = 1 if any(r.kind == "page" for r in revision.regions) else None
     table_seq = 0
-    while idx < len(lines):
-        line = lines[idx]
-        stripped = line.strip()
-        if not stripped:
-            idx += 1
+    for region in revision.regions:
+        current_page = region.page if region.page is not None else first_page
+        if region.kind in ("page", "space"):
             continue
-        pm = _PAGE_MARKER_RE.match(stripped)
-        if pm:
-            current_page = int(pm.group(1))
-            idx += 1
-            continue
-        hm = _HEADING_RE.match(line)
-        if hm:
-            raw_elements.append(
-                {
-                    "kind": "heading",
-                    "page": current_page,
-                    "bbox": None,
-                    "level": len(hm.group(1)),
-                    "text": hm.group(2).strip(),
-                }
-            )
-            idx += 1
-            continue
-        if stripped.startswith("|") and stripped.endswith("|"):
-            t_lines: list[str] = []
-            while idx < len(lines) and lines[idx].strip().startswith("|") and lines[idx].strip().endswith("|"):
-                t_lines.append(lines[idx])
-                idx += 1
-            grid = parse_markdown_table_grid(t_lines)
+        if region.kind == "table":
+            grid = region.grid
+            t_lines = region.raw.splitlines()
             if grid:
                 table_seq += 1
                 raw_elements.append(
@@ -231,16 +221,28 @@ def _build_elements_from_markdown(content: str) -> list[dict[str, Any]]:
                     }
                 )
             continue
-        kind = "list" if _LIST_RE.match(line) else "text"
-        raw_elements.append(
-            {
-                "kind": kind,
-                "page": current_page,
-                "bbox": None,
-                "text": stripped,
-            }
-        )
-        idx += 1
+        for line in region.raw.splitlines():
+            heading = _HEADING_RE.match(line)
+            if heading:
+                raw_elements.append(
+                    {
+                        "kind": "heading",
+                        "page": current_page,
+                        "bbox": None,
+                        "level": len(heading[1]),
+                        "text": heading[2].strip(),
+                    }
+                )
+            else:
+                kind = "list" if _LIST_RE.match(line) else "text"
+                raw_elements.append(
+                    {
+                        "kind": kind,
+                        "page": current_page,
+                        "bbox": None,
+                        "text": line.strip(),
+                    }
+                )
     return raw_elements
 
 
@@ -251,9 +253,10 @@ def build_document_ir(
     figures: list[dict[str, Any]] | None = None,
 ) -> DocumentIR:
     """Build a schema-backed ``DocumentIR`` with section tree & bbox grounding."""
+    candidate = synchronize(candidate)
     raw_items = candidate.metadata.get("ir_elements")
     if not isinstance(raw_items, list) or not raw_items:
-        raw_items = _build_elements_from_markdown(candidate.content)
+        raw_items = _build_elements_from_revision(candidate.revision)
 
     elements: list[IRElement] = []
     tables: list[IRTable] = []
@@ -284,7 +287,9 @@ def build_document_ir(
                     element_id=elem_id,
                     kind="heading",
                     page=int(page) if isinstance(page, int) else None,
-                    bbox=[float(v) for v in bbox] if isinstance(bbox, (list, tuple)) and len(bbox) == 4 else None,
+                    bbox=[float(v) for v in bbox]
+                    if isinstance(bbox, (list, tuple)) and len(bbox) == 4
+                    else None,
                     parent_heading_id=parent_id,
                     text=text,
                     level=level,
@@ -302,11 +307,15 @@ def build_document_ir(
             ir_table = IRTable(
                 table_id=str(item.get("table_id") or f"t-{len(tables) + 1}"),
                 pages=pages,
-                bbox=[float(v) for v in bbox] if isinstance(bbox, (list, tuple)) and len(bbox) == 4 else None,
+                bbox=[float(v) for v in bbox]
+                if isinstance(bbox, (list, tuple)) and len(bbox) == 4
+                else None,
                 label=str(item["label"]) if item.get("label") else None,
                 headers=headers,
                 rows=rows,
-                row_count=int(item.get("row_count") or (len(rows) + (1 if headers else 0))),
+                row_count=int(
+                    item.get("row_count") or (len(rows) + (1 if headers else 0))
+                ),
                 col_count=int(item.get("col_count") or len(headers)),
                 has_spanning_cells=bool(item.get("has_spanning_cells")),
                 header_numeric_pairs=_extract_header_numeric_pairs(headers, rows),
@@ -329,7 +338,9 @@ def build_document_ir(
                     element_id=elem_id,
                     kind=kind,
                     page=int(page) if isinstance(page, int) else None,
-                    bbox=[float(v) for v in bbox] if isinstance(bbox, (list, tuple)) and len(bbox) == 4 else None,
+                    bbox=[float(v) for v in bbox]
+                    if isinstance(bbox, (list, tuple)) and len(bbox) == 4
+                    else None,
                     parent_heading_id=parent_id,
                     text=text,
                 )
@@ -351,10 +362,14 @@ def build_document_ir(
         ir_fig = IRFigure(
             figure_id=str(fig.get("figure_id") or f"fig-{len(ir_figures) + 1}"),
             page=fig_page,
-            bbox=[float(v) for v in fig_bbox] if isinstance(fig_bbox, (list, tuple)) and len(fig_bbox) == 4 else None,
+            bbox=[float(v) for v in fig_bbox]
+            if isinstance(fig_bbox, (list, tuple)) and len(fig_bbox) == 4
+            else None,
             caption=str(fig["caption"]) if fig.get("caption") else None,
             image_path=str(fig["image_path"]) if fig.get("image_path") else None,
-            relative_path=str(fig["relative_path"]) if fig.get("relative_path") else None,
+            relative_path=str(fig["relative_path"])
+            if fig.get("relative_path")
+            else None,
         )
         ir_figures.append(ir_fig)
         elements.append(
@@ -377,4 +392,5 @@ def build_document_ir(
         elements=elements,
         tables=tables,
         figures=ir_figures,
+        revision=candidate.revision,
     )

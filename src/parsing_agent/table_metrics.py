@@ -192,6 +192,9 @@ def _extract_candidate_grids(candidate_text: str) -> list[Grid]:
 def calculate_table_cell_similarity(
     reference_grids: list[Grid],
     candidate_text: str,
+    *,
+    grids=None,
+    pair_cache=None,
 ) -> float | None:
     """PDF 기준 그리드 각각을 후보의 가장 비슷한 표와 매칭해 평균 낸다.
 
@@ -200,7 +203,9 @@ def calculate_table_cell_similarity(
     """
     if not reference_grids:
         return None
-    candidate_grids = _extract_candidate_grids(candidate_text)
+    candidate_grids = (
+        grids if grids is not None else _extract_candidate_grids(candidate_text)
+    )
     if not candidate_grids:
         return 0.0
 
@@ -231,7 +236,20 @@ def calculate_table_cell_similarity(
             # Skip candidates whose token overlap is far below the already-found best match
             if ref_len > 0 and best >= 0.85 and len(ref_tokens & cand_tokens[idx]) < top_overlap * 0.6:
                 break
-            score = teds_lite_best_offset(reference, candidate_grids[idx])
+            if pair_cache is None:
+                score = teds_lite_best_offset(reference, candidate_grids[idx])
+            else:
+                key = (
+                    tuple(map(tuple, reference)),
+                    tuple(map(tuple, candidate_grids[idx])),
+                )
+                if key not in pair_cache:
+                    if len(pair_cache) >= 512:
+                        pair_cache.pop(next(iter(pair_cache)))
+                    pair_cache[key] = teds_lite_best_offset(
+                        reference, candidate_grids[idx]
+                    )
+                score = pair_cache[key]
             if score > best:
                 best = score
         total += best

@@ -68,6 +68,7 @@ class RepairOutcome:
 
 
 class WorkflowState(TypedDict, total=False):
+    routing: dict
     source: DocumentSource
     candidate: ParseCandidate
     metrics: EvaluationMetrics

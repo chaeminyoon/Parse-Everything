@@ -260,3 +260,5 @@ class WorkflowConfig:
     page_reparse_max_pages: int = field(
         default_factory=lambda: int(os.getenv("PARSING_AGENT_PAGE_REPARSE_MAX_PAGES", "4"))
     )
+    dynamic_routing: bool = True
+    routing_evidence: dict[str, dict[str, list[int]]] = field(default_factory=dict)

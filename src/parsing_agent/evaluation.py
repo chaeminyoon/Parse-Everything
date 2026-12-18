@@ -123,7 +123,9 @@ def _non_empty_lines(text: str) -> list[str]:
     return [line for line in (part.rstrip() for part in text.splitlines()) if line.strip()]
 
 
-def calculate_text_coverage(source_text: str, candidate_text: str) -> float:
+def calculate_text_coverage(
+    source_text: str, candidate_text: str, *, counts=None
+) -> float:
     """원문 대비 후보 텍스트의 토큰 보존율을 계산한다.
 
     source 쪽 단어 토큰을 기준으로 candidate 안에서 몇 개가 다시
@@ -133,7 +135,11 @@ def calculate_text_coverage(source_text: str, candidate_text: str) -> float:
     source_tokens = Counter(_WORD_RE.findall(source_text.lower()))
     if not source_tokens:
         return 1.0 if not candidate_text.strip() else 0.0
-    candidate_tokens = Counter(_WORD_RE.findall(candidate_text.lower()))
+    candidate_tokens = (
+        counts
+        if counts is not None
+        else Counter(_WORD_RE.findall(candidate_text.lower()))
+    )
     matched_tokens = sum(min(count, candidate_tokens[token]) for token, count in source_tokens.items())
     return matched_tokens / sum(source_tokens.values())
 
@@ -1228,7 +1234,9 @@ class DeterministicEvaluator(CandidateEvaluator):
     def __init__(self, config: WorkflowConfig, judge: CandidateJudge | None = None) -> None:
         self._config = config
         self._judge = judge
-        # PDF 표 그리드 추출은 비싸므로 문서 경로별로 캐시한다 (수리 라운드마다 재평가되므로).
+        # Reuse table comparisons across repairs within one run.
+        self._pairs = {}
+        self._pair_run = None
 
     def _reference_table_grids(self, source: DocumentSource) -> list:
         # PDF context already caches by file revision. Never cache by path alone.
@@ -1260,7 +1268,17 @@ class DeterministicEvaluator(CandidateEvaluator):
         else:
             structure_retention = calculate_structure_retention(source_text, candidate_text)
             table_preservation = calculate_table_preservation(source_text, candidate_text)
-        table_structure_consistency = calculate_table_structure_consistency(candidate_text)
+        revision = candidate.revision
+        if revision and revision.render() != candidate_text:
+            revision = None
+        if self._pair_run != source.run_id:
+            self._pairs.clear()
+            self._pair_run = source.run_id
+        table_structure_consistency = (
+            revision.consistency()
+            if revision and "<table" not in candidate_text.lower()
+            else calculate_table_structure_consistency(candidate_text)
+        )
         if table_structure_consistency < 1.0:
             # 라벨은 남았지만 열 구조가 깨진 표를 라벨 매칭 점수와 별개로 반영한다.
             table_preservation = _clamp(table_preservation * (0.7 + 0.3 * table_structure_consistency))
@@ -1275,7 +1293,11 @@ class DeterministicEvaluator(CandidateEvaluator):
         else:
             similarity = calculate_normalized_similarity(source_text, candidate_text)
         metrics = EvaluationMetrics(
-            text_coverage=calculate_text_coverage(source_text, candidate_text),
+            text_coverage=calculate_text_coverage(
+                source_text,
+                candidate_text,
+                counts=revision.counts("words") if revision else None,
+            ),
             normalized_similarity=similarity,
             structure_retention=structure_retention,
             table_preservation=table_preservation,
@@ -1286,7 +1308,10 @@ class DeterministicEvaluator(CandidateEvaluator):
         if _is_pdf_source(source) and getattr(self._config, "table_cell_metric_enabled", True):
             try:
                 metrics.table_cell_similarity = calculate_table_cell_similarity(
-                    self._reference_table_grids(source), candidate_text
+                    self._reference_table_grids(source),
+                    candidate_text,
+                    grids=revision.grids() if revision else None,
+                    pair_cache=self._pairs,
                 )
             except Exception:  # noqa: BLE001 - 진단 메트릭 실패가 평가를 막으면 안 된다
                 metrics.table_cell_similarity = None

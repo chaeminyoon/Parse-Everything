@@ -9,13 +9,12 @@ Directly evaluates:
 """
 from __future__ import annotations
 
+import re
 from bisect import bisect_left
 from collections import Counter
 from dataclasses import dataclass, field
-import re
 from typing import Any
 
-from parsing_agent.numeric_cells import numeric_conflicts
 from parsing_agent.config import WorkflowConfig
 from parsing_agent.evaluation import (
     _extract_markdown_table_blocks,
@@ -24,10 +23,17 @@ from parsing_agent.evaluation import (
 )
 from parsing_agent.filetype import is_pdf_source
 from parsing_agent.invariants import evaluate_domain_invariants
-from parsing_agent.models import DocumentSource, EvaluationMetrics, ParseCandidate, load_document_source_text
+from parsing_agent.models import (
+    DocumentSource,
+    EvaluationMetrics,
+    ParseCandidate,
+    load_document_source_text,
+)
+from parsing_agent.numeric_cells import numeric_conflicts
+from parsing_agent.revisions import NUMBER_RE as _NUMBER_RE
+from parsing_agent.revisions import normalize_number as _normalize_number
 from parsing_agent.table_metrics import Grid, parse_markdown_table_grid
 
-_NUMBER_RE = re.compile(r"(?<![A-Za-z0-9])\d+(?:,\d{3})*(?:\.\d+)?%?(?![A-Za-z0-9])")
 _PURE_NUM_CELL_RE = re.compile(r"^[-+]?\d[\d,.]*(?:\s*[%a-zA-Z/°℃]+)?$")
 _WS_RE = re.compile(r"\s+")
 _WORD_RE = re.compile(r"\w+")
@@ -38,11 +44,9 @@ def _norm(text: str) -> str:
     return _WS_RE.sub(" ", text.strip()).lower()
 
 
-def _normalize_number(token: str) -> str:
-    return token.replace(",", "").rstrip("%")
-
-
-def calculate_numeric_retention(source_text: str, candidate_text: str) -> float:
+def calculate_numeric_retention(
+    source_text: str, candidate_text: str, *, counts=None
+) -> float:
     """Measure how faithfully numeric values from ``source_text`` survive in ``candidate_text``.
 
     Critical for quantitative / technical / environmental reports where dropping
@@ -51,7 +55,13 @@ def calculate_numeric_retention(source_text: str, candidate_text: str) -> float:
     src_nums = Counter(_normalize_number(m.group(0)) for m in _NUMBER_RE.finditer(source_text))
     if not src_nums:
         return 1.0
-    cand_nums = Counter(_normalize_number(m.group(0)) for m in _NUMBER_RE.finditer(candidate_text))
+    cand_nums = (
+        counts
+        if counts is not None
+        else Counter(
+            _normalize_number(m.group(0)) for m in _NUMBER_RE.finditer(candidate_text)
+        )
+    )
     matched = sum(min(cnt, cand_nums[num]) for num, cnt in src_nums.items())
     return matched / sum(src_nums.values())
 
@@ -340,7 +350,17 @@ def evaluate_verification_and_hitl_decision(
         except Exception:
             reference_grids = None
 
-    numeric_retention = calculate_numeric_retention(source_text, candidate_text) if source_text else 1.0
+    revision = candidate.revision
+    counts = (
+        revision.counts("numbers")
+        if revision and revision.render() == candidate_text
+        else None
+    )
+    numeric_retention = (
+        calculate_numeric_retention(source_text, candidate_text, counts=counts)
+        if source_text
+        else 1.0
+    )
     conflicts: list[dict] = []
     binding_info = calculate_header_numeric_binding(
         candidate_text, reference_grids=reference_grids, conflicts=conflicts

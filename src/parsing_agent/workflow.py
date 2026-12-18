@@ -9,7 +9,6 @@ from contextvars import copy_context
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 import json
-import hashlib
 from pathlib import Path
 import re
 from uuid import uuid4
@@ -48,6 +47,8 @@ from parsing_agent.repair import (
     identify_repair_targets,
 )
 from parsing_agent.page_reparse import reparse_problematic_pages, select_problematic_pages
+from parsing_agent.revisions import synchronize
+from parsing_agent.routing import route_document
 from parsing_agent.reporting import write_workflow_artifacts
 from parsing_agent.verification import evaluate_verification_and_hitl_decision
 from parsing_agent.visual_repair import (
@@ -147,14 +148,6 @@ class WorkflowRunner:
             graph_state = self._graph.invoke({"source": source}, config=invoke_config)
         result = graph_state["result"]
         materialized_source = self._materialize_source_text(source)
-        # Preserve geometry only while it describes the current candidate.
-        meta = result.best_candidate.metadata
-        if meta.get("ir_elements") and meta.get("ir_content_sha256") and (
-            meta["ir_content_sha256"] != hashlib.sha256(result.best_candidate.content.encode()).hexdigest()
-        ):
-            meta = dict(meta)
-            meta.pop("ir_elements")
-            result.best_candidate = replace(result.best_candidate, metadata=meta)
         extracted_figures: list[dict[str, object]] = []
         if (
             self._config.extract_figures_enabled
@@ -171,8 +164,21 @@ class WorkflowRunner:
                     result.best_candidate.content, extracted_figures
                 )
                 if linked_content != result.best_candidate.content:
-                    result.best_candidate = replace(result.best_candidate, content=linked_content)
+                    # Figure links are presentation only. Native element coordinates
+                    # are still valid and figures have their own IR entries.
+                    metadata = dict(result.best_candidate.metadata)
+                    if metadata.get("ir_elements"):
+                        from hashlib import sha256
 
+                        metadata["ir_content_sha256"] = sha256(
+                            linked_content.encode()
+                        ).hexdigest()
+                    result.best_candidate = replace(
+                        result.best_candidate, content=linked_content, metadata=metadata
+                    )
+
+        result.best_candidate = synchronize(result.best_candidate)
+        result.report["revision"] = result.best_candidate.revision.report()
         ir_path: Path | None = None
         ir_dict: dict[str, object] | None = None
         if self._config.emit_document_ir:
@@ -292,9 +298,20 @@ class WorkflowRunner:
     def _parse_document_node(self, state: WorkflowState) -> WorkflowState:
         source = self._materialize_source_text(state["source"])
         base_parser_name = self._base_parser_name_for_source(source)
+        route = route_document(source, base_parser_name, self._config)
+        preferred = (
+            route.preferred
+            if self._parser_registry.has(route.preferred)
+            else base_parser_name
+        )
         parse_errors: list[dict[str, str]] = []
         candidate: ParseCandidate | None = None
-        for parser_name in self._parser_fallback_chain(base_parser_name):
+        chain = self._parser_fallback_chain(preferred)
+        comparisons = {}
+        best_rank = ()
+        for parser_name in chain:
+            if candidate is not None and parser_name != "fast-pdf":
+                break
             try:
                 parsed_candidates = self._run_parsers(source, [parser_name])
             except Exception as exc:  # noqa: BLE001 - 개별 파서 실패는 다음 파서로 폴백한다
@@ -305,15 +322,57 @@ class WorkflowRunner:
             if not parsed_candidates:
                 parse_errors.append({"parser": parser_name, "error": "no_candidates_produced"})
                 continue
-            candidate = self._select_base_candidate(source, parsed_candidates)
+            selected = self._select_base_candidate(source, parsed_candidates)
+            if (
+                preferred == "layout-first-pdf"
+                and base_parser_name == "fast-pdf"
+                and parser_name in ("layout-first-pdf", "fast-pdf")
+            ):
+                # Compare with local deterministic checks, never bill the judge for routing.
+                try:
+                    metrics = DeterministicEvaluator(self._config).evaluate(
+                        source, selected
+                    )
+                    check = evaluate_verification_and_hitl_decision(
+                        source,
+                        selected,
+                        metrics,
+                        self._config,
+                        quality_gate_failures=self._quality_gate_failures(metrics),
+                    )
+                    rank = (
+                        check.auto_processable,
+                        "low_numeric_retention" not in check.review_reasons,
+                        metrics.total_score,
+                        check.numeric_retention,
+                    )
+                    comparisons[parser_name] = list(rank)
+                    if candidate is None or rank > best_rank:
+                        candidate, best_rank = selected, rank
+                    if parser_name == preferred:
+                        continue
+                except Exception as exc:  # noqa: BLE001 - isolate individual parser failures
+                    parse_errors.append({"parser": parser_name, "error": str(exc)})
+                    continue
+            elif candidate is None:
+                candidate = selected
             break
         if candidate is None:
             error_summary = "; ".join(f"{item['parser']}: {item['error']}" for item in parse_errors)
             raise ValueError(f"All parsers failed for {source.path} ({error_summary})")
+        candidate = synchronize(candidate)
         if self._config.langsmith_tracing:
             candidate = self._externalize_candidate_content(candidate)
         return {
             "candidate": candidate,
+            "routing": {
+                "profile": route.profile,
+                "preferred": preferred,
+                "features": route.features,
+                "reason": route.reason,
+                "selected": candidate.parser_name,
+                "comparisons": comparisons,
+            },
             "repairs": [],
             "accuracy_snapshots": [],
             "iteration_count": 0,
@@ -335,7 +394,9 @@ class WorkflowRunner:
 
     def _evaluate_candidate_node(self, state: WorkflowState) -> WorkflowState:
         source = self._materialize_source_text(state["source"])
-        current_candidate = self._materialize_candidate_content(state["candidate"])
+        current_candidate = synchronize(
+            self._materialize_candidate_content(state["candidate"])
+        )
         snapshots = list(state.get("accuracy_snapshots") or [])
         metrics = self._evaluator.evaluate(source, current_candidate)
         stage = "initial_evaluation" if int(state.get("iteration_count", 0)) == 0 else "post_repair_evaluation"
@@ -349,6 +410,7 @@ class WorkflowRunner:
                 repair_actions=[],
             )
         )
+        snapshots[-1]["revision"] = current_candidate.revision.report()
         repair_outcomes = self._verify_repair_outcomes(
             outcomes=list(state.get("repair_outcomes") or []),
             metrics=metrics,
@@ -639,6 +701,9 @@ class WorkflowRunner:
             repaired_candidate, visual_actions = self._repairer.repair(source, repaired_candidate, metrics)
             actions.extend(visual_actions)
 
+        repaired_candidate = synchronize(
+            repaired_candidate, materialized_candidate.revision
+        )
         if self._config.langsmith_tracing:
             repaired_candidate = self._externalize_candidate_content(repaired_candidate)
         pending_outcomes = self._build_pending_repair_outcomes(
@@ -794,7 +859,9 @@ class WorkflowRunner:
             if post_loop_normalizations and normalized_content != candidate.content:
                 metadata = dict(candidate.metadata)
                 metadata.pop("ir_elements", None)
-                candidate = replace(candidate, content=normalized_content, metadata=metadata)
+                candidate = synchronize(
+                    replace(candidate, content=normalized_content, metadata=metadata)
+                )
                 metrics = self._evaluator.evaluate(
                     self._materialize_source_text(state["source"]), candidate
                 )
@@ -835,6 +902,9 @@ class WorkflowRunner:
                 )
                 page_reparse_report = {**meta, "adopted": False, "before_score": round(metrics.total_score, 4)}
                 if reparsed_candidate is not None:
+                    reparsed_candidate = synchronize(
+                        reparsed_candidate, candidate.revision
+                    )
                     new_metrics = self._evaluator.evaluate(materialized_source, reparsed_candidate)
                     new_gate_failures = self._quality_gate_failures(new_metrics)
                     new_hitl = evaluate_verification_and_hitl_decision(
@@ -885,7 +955,10 @@ class WorkflowRunner:
                         )
                         page_reparse_report["rolled_back"] = True
 
-        summary = self._build_document_summary(state["source"], candidate.content)
+        candidate = synchronize(candidate)
+        summary = self._build_document_summary(
+            state["source"], candidate.revision.render()
+        )
         result = WorkflowResult(
             source=state["source"],
             best_candidate=candidate,
@@ -893,6 +966,8 @@ class WorkflowRunner:
             document_summary=summary,
             repairs=repairs,
             report={
+                "revision": candidate.revision.report(),
+                "routing": state.get("routing", {}),
                 "quality_gate": {
                     "passed": not gate_failures,
                     "selected_candidate_passed": not gate_failures,
@@ -906,15 +981,20 @@ class WorkflowRunner:
                     if metrics.judge_result is None
                     else metrics.judge_result.metadata.get("grounding_pages", []),
                     "used_chunk_repairs": any(
-                        action.route_name == "recover_tables_from_pdf_image" for action in repairs
+                        action.route_name == "recover_tables_from_pdf_image"
+                        for action in repairs
                     ),
                     "image_caption_enrichment": {
                         "count": 0,
                         "paths": [],
                     },
-                    "failed_visual_task_keys": list(state.get("failed_visual_task_keys") or []),
+                    "failed_visual_task_keys": list(
+                        state.get("failed_visual_task_keys") or []
+                    ),
                     "post_loop_normalizations": post_loop_normalizations,
-                    "visual_repair_rejections": list(state.get("visual_repair_rejections") or []),
+                    "visual_repair_rejections": list(
+                        state.get("visual_repair_rejections") or []
+                    ),
                     "parse_errors": list(state.get("parse_errors") or []),
                     "rollback_events": rollback_events,
                 },
@@ -1264,10 +1344,13 @@ class WorkflowRunner:
         return replace(
             candidate,
             content="",
+            revision=None,
             metadata={
                 **candidate.metadata,
                 "content_cache_key": cache_key,
-                "content_character_count": len(self._candidate_content_cache[cache_key]),
+                "content_character_count": len(
+                    self._candidate_content_cache[cache_key]
+                ),
             },
         )
 
@@ -1280,7 +1363,7 @@ class WorkflowRunner:
         cached_content = self._candidate_content_cache.get(cache_key)
         if cached_content is None:
             return candidate
-        return replace(candidate, content=cached_content)
+        return synchronize(replace(candidate, content=cached_content))
 
     def _materialize_source_text(self, source: DocumentSource) -> DocumentSource:
         if source.extracted_text is not None:

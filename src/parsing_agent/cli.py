@@ -14,6 +14,9 @@ from parsing_agent.workflow import WorkflowRunner
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Run the parsing agent workflow.")
+    parser.add_argument(
+        "--fixed-parser", action="store_true", help="Disable profile-based PDF routing"
+    )
     parser.add_argument("input_path", nargs="+", help="Path(s) to source document(s).")
     parser.add_argument(
         "--output-dir",
@@ -144,13 +147,16 @@ def main(argv: list[str] | None = None) -> int:
         else (args.ocr or base_config.ocr_enabled or has_image_input)
     )
     config = WorkflowConfig(
+        dynamic_routing=not args.fixed_parser and not args.parsers,
         parser_names=args.parsers or base_config.parser_names,
         ocr_enabled=ocr_enabled,
         ocr_provider=args.ocr_provider or base_config.ocr_provider,
         ocr_languages=args.ocr_languages or base_config.ocr_languages,
         ocr_vlm_base_url=args.ocr_vlm_base_url or base_config.ocr_vlm_base_url,
         result_cache_enabled=args.cache or base_config.result_cache_enabled,
-        judge_model=args.judge_model if args.judge_model is not None else base_config.judge_model,
+        judge_model=args.judge_model
+        if args.judge_model is not None
+        else base_config.judge_model,
         judge_base_url=args.judge_base_url or base_config.judge_base_url,
         judge_weight=args.judge_weight,
         min_total_score=args.min_total_score,

@@ -3,6 +3,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
+from parsing_agent.revisions import Revision
 
 from parsing_agent.textutil import read_text_with_fallback
 
@@ -43,6 +44,7 @@ class ParseCandidate:
     metadata: dict[str, Any] = field(default_factory=dict)
     source_path: Path | None = None
     repaired_from: str | None = None
+    revision: Revision | None = field(default=None, repr=False, compare=False)
 
 
 @dataclass(slots=True)

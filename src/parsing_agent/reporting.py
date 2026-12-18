@@ -99,7 +99,11 @@ def write_workflow_artifacts(
     json_report = output_dir / f"{artifact_stem}.json"
     snapshot_dir = output_dir / f"{artifact_stem}_accuracy_snapshots"
 
-    parsed_output.write_text(result.best_candidate.content, encoding="utf-8")
+    revision = result.best_candidate.revision
+    parsed_output.write_text(
+        revision.render() if revision else result.best_candidate.content,
+        encoding="utf-8",
+    )
     snapshot_manifest = _write_accuracy_snapshot_artifacts(result, snapshot_dir)
     if snapshot_manifest:
         result.report["accuracy_snapshots"] = snapshot_manifest
@@ -129,6 +133,7 @@ def _write_accuracy_snapshot_artifacts(result: WorkflowResult, snapshot_dir: Pat
         metrics_path = snapshot_dir / f"{snapshot_stem}.json"
         markdown_path.write_text(str(snapshot.get("content") or ""), encoding="utf-8")
         metrics_payload = {
+            "revision": snapshot.get("revision"),
             "stage": stage,
             "iteration": iteration,
             "parser_name": snapshot.get("parser_name"),
@@ -140,6 +145,7 @@ def _write_accuracy_snapshot_artifacts(result: WorkflowResult, snapshot_dir: Pat
         metrics_path.write_text(json.dumps(metrics_payload, indent=2), encoding="utf-8")
         manifest.append(
             {
+                "revision": snapshot.get("revision"),
                 "stage": stage,
                 "iteration": iteration,
                 "markdown_path": str(markdown_path),

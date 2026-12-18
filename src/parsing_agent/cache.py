@@ -25,9 +25,10 @@ from parsing_agent.models import (
     ParseCandidate,
     WorkflowResult,
 )
+from parsing_agent.revisions import synchronize
 from parsing_agent.reporting import write_workflow_artifacts
 
-_CACHE_SCHEMA_VERSION = "v2"  # Invalidate pre-fix results with missing tables.
+_CACHE_SCHEMA_VERSION = "v3"  # Invalidate pre-fix results with missing tables.
 
 
 def compute_document_cache_key(input_path: Path, config: WorkflowConfig) -> str:
@@ -100,6 +101,7 @@ def lookup_cached_result(
         source_path=resolved_input,
         repaired_from=cand_dict.get("repaired_from"),
     )
+    candidate = synchronize(candidate)
     m_dict = payload.get("metrics") or {}
     if m_dict.get("judge_result"):
         m_dict["judge_result"] = JudgeResult(**m_dict["judge_result"])

@@ -1,5 +1,6 @@
 """Single-process, local PDF review API for trusted documents."""
 
+import hashlib
 import json
 import os
 import secrets
@@ -16,6 +17,7 @@ from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field
 
 from parsing_agent.config import WorkflowConfig
+from parsing_agent.routing import train_policy
 from parsing_agent.workflow import WorkflowRunner
 
 
@@ -43,6 +45,23 @@ def create_app():
             "CREATE TABLE IF NOT EXISTS reviews (run_id TEXT, decision TEXT, note TEXT, created_at TEXT DEFAULT CURRENT_TIMESTAMP)"
         )
 
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS features (run_id TEXT PRIMARY KEY, digest TEXT, profile TEXT, parser TEXT)"
+        )
+
+    def evidence(exclude=None):
+        # Exclude the current document even when submitted under another run ID.
+        with closing(sqlite3.connect(db)) as conn:
+            rows = conn.execute(
+                """
+                SELECT f.digest,f.profile,f.parser,r.decision FROM features f
+                JOIN reviews r ON f.run_id=r.run_id
+                WHERE f.digest != ? ORDER BY r.rowid
+            """,
+                (exclude or "",),
+            )
+            return train_policy(rows)
+
     def authorize(authorization: str = Header(default="")):
         if not secrets.compare_digest(
             authorization.encode(), ("Bearer " + token).encode()
@@ -57,15 +76,30 @@ def create_app():
     )
     slot = threading.Lock()
 
-    def parse(path, run_id):
+    @app.get("/policy")
+    def policy():
+        return {
+            "counts": evidence(),
+            "labels": ["approve", "reject"],
+            "enabled": os.getenv("PARSE_LEARN", "1") == "1",
+        }
+
+    def parse(path, run_id, parser):
+        digest = hashlib.sha256(path.read_bytes()).hexdigest()
         started = perf_counter()
         cfg = WorkflowConfig(
+            dynamic_routing=parser == "auto",
+            routing_evidence=evidence(digest)
+            if parser == "auto" and os.getenv("PARSE_LEARN", "1") == "1"
+            else {},
             judge_api_key=None,
             langsmith_tracing=False,
             ocr_enabled=False,
             result_cache_enabled=False,
             judge_feedback_log_path=str(path.parent / "events.jsonl"),
         )
+        if parser != "auto":
+            cfg.parser_names = [parser]
         result, art = WorkflowRunner(cfg).run(path, path.parent / "out", run_id=run_id)
         decision = result.report["human_review_decision"]
         elapsed = round((perf_counter() - started) * 1000)
@@ -74,7 +108,17 @@ def create_app():
                 "INSERT INTO runs VALUES (?,?,?)",
                 (run_id, decision["decision"], elapsed),
             )
+            conn.execute(
+                "INSERT INTO features VALUES (?,?,?,?)",
+                (
+                    run_id,
+                    digest,
+                    result.report["routing"]["profile"],
+                    result.best_candidate.parser_name,
+                ),
+            )
         return {
+            "routing": result.report["routing"],
             "id": run_id,
             "decision": decision,
             "elapsed_ms": elapsed,
@@ -84,7 +128,10 @@ def create_app():
         }
 
     @app.post("/documents")
-    async def submit(request: Request):
+    async def submit(
+        request: Request,
+        parser: Literal["auto", "fast-pdf", "layout-first-pdf"] = "auto",
+    ):
         if request.headers.get("content-type", "").split(";")[0] != "application/pdf":
             raise HTTPException(415, "Send application/pdf")
         if not slot.acquire(blocking=False):
@@ -103,7 +150,7 @@ def create_app():
             path = folder / "input.pdf"
             path.write_bytes(body)
             try:
-                return await run_in_threadpool(parse, path, run_id)
+                return await run_in_threadpool(parse, path, run_id, parser)
             except (ValueError, RuntimeError) as exc:
                 raise HTTPException(422, "PDF processing failed") from exc
             finally:
