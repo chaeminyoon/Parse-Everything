@@ -38,7 +38,7 @@ from parsing_agent.format_parsers import (
 )
 from parsing_agent.interfaces import ParserAdapter
 from parsing_agent.models import DocumentSource, ParseCandidate
-from parsing_agent.pdf_context import _FITZ_LOCK, get_pdf_context
+from parsing_agent.pdf_context import _FITZ_LOCK, cached_pdf_context, get_pdf_context
 from parsing_agent.textutil import (
     clean_table_cell as _clean_cell,
     read_text_with_fallback as _read_text_with_fallback,
@@ -750,7 +750,9 @@ class ExtractedSourceTextParserAdapter(ParserAdapter):
 class LayoutFirstPdfParserAdapter(ParserAdapter):
     name = "layout-first-pdf"
 
-    def parse(self, source: DocumentSource, config: WorkflowConfig) -> list[ParseCandidate]:
+    def parse(
+        self, source: DocumentSource, config: WorkflowConfig, *, pages=None
+    ) -> list[ParseCandidate]:
         if not _is_pdf_source(source):
             return []
 
@@ -768,8 +770,14 @@ class LayoutFirstPdfParserAdapter(ParserAdapter):
         previous_table: dict[str, object] | None = None
         source_page_texts = _extract_pdf_page_texts(source)
 
+        context = cached_pdf_context(source.path)
         with fitz.open(source.path) as document:
-            for page_index, page in enumerate(document, start=1):
+            selected = (
+                enumerate(document, start=1)
+                if pages is None
+                else ((index, document[index - 1]) for index in sorted(pages))
+            )
+            for page_index, page in selected:
                 elements: list[tuple[float, float, str, str]] = []
                 page_table_regions: list[dict[str, object]] = []
                 structured_table_rects: list[fitz.Rect] = []
@@ -778,11 +786,15 @@ class LayoutFirstPdfParserAdapter(ParserAdapter):
                 page_words = _extract_page_words(page)
                 if hasattr(page, "find_tables"):
                     try:
-                        table_finder = page.find_tables()
+                        native_tables = (
+                            context.native_tables(page)
+                            if context
+                            else page.find_tables().tables
+                        )
                     except Exception:
-                        table_finder = None
+                        native_tables = ()
                     layout_active = getattr(page, "layout_information", None) is not None
-                    for table in getattr(table_finder, "tables", []) if table_finder is not None else []:
+                    for table in native_tables:
                         if not getattr(table, "bbox", None):
                             continue
                         rect = fitz.Rect(table.bbox)

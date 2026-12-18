@@ -1015,7 +1015,12 @@ def _classify_repair_directives(
             "fuse_tables_from_alternate_parser",
             "fuse_tables_from_alternate",
             "Swap in per-table best candidates from the alternate PDF parser, judged by the PDF's own ruled-table grid (TEDS-lite).",
-            lambda current: fuse_tables_from_alternate(source, current, current_parser=candidate.parser_name),
+            lambda current: fuse_tables_from_alternate(
+                source,
+                current,
+                current_parser=candidate.parser_name,
+                revision=candidate.revision,
+            ),
         )
     if metrics.text_coverage < 0.72 and _missing_structured_source_lines(source, content):
         add_directive(

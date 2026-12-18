@@ -234,6 +234,32 @@ class PdfPageProfile:
 
 
 @dataclass(frozen=True, slots=True)
+class NativeTable:
+    """Detached from the lifetime of a PyMuPDF page and safe for worker transfer."""
+
+    bbox: tuple
+    cells: tuple
+    col_count: int
+    rows: tuple
+
+    def extract(self):
+        return [list(row) for row in self.rows]
+
+
+def _native_tables(page):
+    return tuple(
+        NativeTable(
+            tuple(t.bbox),
+            tuple(getattr(t, "cells", ()) or ()),
+            getattr(t, "col_count", 0),
+            tuple(tuple(row) for row in (t.extract() or ())),
+        )
+        for t in page.find_tables().tables
+        if getattr(t, "bbox", None)
+    )
+
+
+@dataclass(frozen=True, slots=True)
 class _PageAnalysisChunkItem:
     page_number: int
     page_text: str
@@ -245,6 +271,7 @@ class _PageAnalysisChunkItem:
     image_area: float
     font_size_samples: tuple[float, ...]
     heading_size_candidates: tuple[float, ...]
+    native_tables: tuple[NativeTable, ...] | None = None
 
 
 @dataclass
@@ -263,6 +290,17 @@ class PdfDocumentContext:
     _borderless_tables_by_page: dict[int, list[BorderlessTable]] = field(default_factory=dict)
     _borderless_tables: list[Any] | None = None
     _lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
+
+    _native: dict[int, tuple[NativeTable, ...]] = field(
+        default_factory=dict, repr=False
+    )
+
+    def native_tables(self, page):
+        number = page.number + 1
+        with self._lock:
+            if number not in self._native:
+                self._native[number] = _native_tables(page)
+            return self._native[number]
 
     @property
     def full_text(self) -> str:
@@ -524,6 +562,7 @@ def _analyze_page_chunk(
 
             # Ruled table extraction: fast vector-grid first, fallback to page.find_tables() only if needed.
             ruled_tables: list[CachedPdfTable] = []
+            native_tables = None
             if has_ruled:
                 fast_tables, reliable = extract_fast_vector_tables(page_dict, drawings, page=page)
                 if reliable:
@@ -546,12 +585,12 @@ def _analyze_page_chunk(
                         )
                 elif hasattr(page, "find_tables"):
                     try:
-                        finder = page.find_tables()
+                        native_tables = _native_tables(page)
                     except Exception:
-                        finder = None
+                        native_tables = None
                     layout_active = getattr(page, "layout_information", None) is not None
                     reg_idx = 0
-                    for table in getattr(finder, "tables", ()) if finder is not None else ():
+                    for table in native_tables or ():
                         if not getattr(table, "bbox", None):
                             continue
                         rect = fitz.Rect(table.bbox)
@@ -622,6 +661,7 @@ def _analyze_page_chunk(
                     profile=profile,
                     blocks=tuple(cached_blocks),
                     ruled_tables=tuple(ruled_tables),
+                    native_tables=native_tables,
                     borderless_tables=tuple(borderless_tables),
                     page_area=page_area,
                     image_area=page_img_area,
@@ -649,7 +689,7 @@ def _build_pdf_context(path: Path, *, image_diagnostic_max_pages: int = 40) -> P
     path_str = str(path)
 
     if workers > 1 and page_count >= min_pages:
-        chunk_size = (page_count + workers - 1) // workers
+        chunk_size = max(1, (page_count + workers * 3 - 1) // (workers * 3))
         ranges = [
             (start, min(start + chunk_size, page_count))
             for start in range(0, page_count, chunk_size)
@@ -733,11 +773,24 @@ def _build_pdf_context(path: Path, *, image_diagnostic_max_pages: int = 40) -> P
         page_blocks=page_blocks,
         body_font_size=body_font_size,
         heading_size_ranks=tuple(clustered_ranks[:6]),
+        _native={
+            item.page_number: item.native_tables
+            for item in chunk_items
+            if item.native_tables is not None
+        },
         _ruled_tables_by_page=ruled_by_page,
         _scanned_ruled_pages=scanned_pages,
         _borderless_tables_by_page=borderless_by_page,
         _borderless_tables=all_borderless,
     )
+
+
+def cached_pdf_context(path):
+    """Look up an existing analysis without forcing a full document scan."""
+    resolved = Path(path).resolve()
+    stat = resolved.stat()
+    with _CACHE_LOCK:
+        return _DOC_CACHE.get((str(resolved), stat.st_mtime_ns, stat.st_size))
 
 
 def get_pdf_context(path: Path | str) -> PdfDocumentContext:

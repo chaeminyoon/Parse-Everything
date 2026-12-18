@@ -16,6 +16,8 @@
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
+from threading import Lock
+from parsing_agent.revisions import Revision
 import re
 from pathlib import Path
 
@@ -51,7 +53,8 @@ def _alternate_parser_names(current_parser: str) -> list[str]:
     return [name for name in _PDF_PARSER_POOL if name != (current_parser or "")]
 
 # 대체 파서 실행은 비싸다(Java 서브프로세스/레이아웃 분석) — 경로별로 캐시.
-_alternate_content_cache: dict[tuple[str, str], str | None] = {}
+_alternate_content_cache: dict[tuple, str] = {}
+_cache_lock = Lock()
 
 
 def _tokens(text: str) -> list[str]:
@@ -140,10 +143,25 @@ def _grid_to_markdown(lines: list[str], start: int, end: int) -> list[str]:
     return lines[start : end + 1]
 
 
-def _single_alternate_content(source: DocumentSource, alternate_name: str) -> str | None:
-    cache_key = (str(source.path), alternate_name)
-    if cache_key in _alternate_content_cache:
-        return _alternate_content_cache[cache_key]
+def _single_alternate_content(
+    source: DocumentSource, alternate_name: str, pages=None
+) -> str | None:
+    if alternate_name != "layout-first-pdf":
+        pages = None
+    try:
+        stat = source.path.stat()
+    except OSError:
+        return None
+    cache_key = (
+        str(source.path.resolve()),
+        stat.st_size,
+        stat.st_mtime_ns,
+        alternate_name,
+        pages,
+    )
+    with _cache_lock:
+        if cache_key in _alternate_content_cache:
+            return _alternate_content_cache[cache_key]
     content: str | None = None
     try:
         from parsing_agent.config import WorkflowConfig
@@ -153,26 +171,39 @@ def _single_alternate_content(source: DocumentSource, alternate_name: str) -> st
             layout_first_image_captioning_enabled=False,
             langsmith_tracing=False,
         )
-        candidates = build_default_parser_registry().get(alternate_name).parse(source, config)
+        adapter = build_default_parser_registry().get(alternate_name)
+        candidates = (
+            adapter.parse(source, config, pages=pages)
+            if pages
+            else adapter.parse(source, config)
+        )
         if candidates:
             content = candidates[0].content
     except Exception:  # noqa: BLE001 - 대체 파서 실패는 융합을 건너뛸 뿐이다
         content = None
-    _alternate_content_cache[cache_key] = content
+    if content:
+        with _cache_lock:
+            if len(_alternate_content_cache) >= 64:
+                _alternate_content_cache.pop(next(iter(_alternate_content_cache)))
+            _alternate_content_cache[cache_key] = content
     return content
 
 
-def _alternate_candidate_contents(source: DocumentSource, current_parser: str) -> list[str]:
+def _alternate_candidate_contents(
+    source: DocumentSource, current_parser: str, pages=None
+) -> list[str]:
     names = _alternate_parser_names(current_parser)
     if len(names) <= 1:
         return [
             content
             for name in names
-            if (content := _single_alternate_content(source, name))
+            if (content := _single_alternate_content(source, name, pages))
         ]
     # Run alternate parsers concurrently while preserving deterministic pool order.
     with ThreadPoolExecutor(max_workers=len(names)) as pool:
-        results = list(pool.map(lambda name: _single_alternate_content(source, name), names))
+        results = list(
+            pool.map(lambda name: _single_alternate_content(source, name, pages), names)
+        )
     return [content for content in results if content]
 
 
@@ -183,25 +214,60 @@ def fuse_tables_from_alternate(
     current_parser: str,
     reference_grids: list[Grid] | None = None,
     alternate_content: str | None = None,
+    revision: Revision | None = None,
 ) -> str:
     """PDF 괘선 그리드를 심판으로, 표마다 더 정확한 후보의 표로 교체한다.
 
     ``reference_grids``/``alternate_content``는 테스트 주입용이며, 생략 시
     PDF에서 그리드를 추출하고 대체 파서를 실행한다.
     """
+    mapped = {}
     if reference_grids is None:
         reference_grids = extract_reference_grids(source.path)
+        if reference_grids:
+            from parsing_agent.pdf_context import cached_pdf_context
+
+            context = cached_pdf_context(source.path)
+            if context:
+                for table in context.get_ruled_tables(max_pages=40):
+                    key = tuple(map(tuple, table.normalized_grid))
+                    mapped.setdefault(key, set()).add(table.page_number)
     if not reference_grids:
+        return content
+    current_lines = content.splitlines()
+    current_blocks = _candidate_table_blocks(content)
+    pending = []
+    for reference in reference_grids:
+        score, pick = -1.0, None
+        for index, (grid, _, _) in enumerate(current_blocks):
+            value = teds_lite(reference, grid)
+            if value > score:
+                score, pick = value, index
+            if score + _TABLE_SWAP_MARGIN > 1:
+                break
+        if score + _TABLE_SWAP_MARGIN <= 1:
+            pending.append((reference, score, pick))
+    if not pending:
         return content
     if alternate_content is not None:
         alternate_contents = [alternate_content]
+    elif all(tuple(map(tuple, ref)) in mapped for ref, _, _ in pending):
+        pages = tuple(
+            sorted(
+                {
+                    page
+                    for ref, _, _ in pending
+                    for page in mapped[tuple(map(tuple, ref))]
+                }
+            )
+        )
+        alternate_contents = _alternate_candidate_contents(
+            source, current_parser, pages
+        )
     else:
         alternate_contents = _alternate_candidate_contents(source, current_parser)
     if not alternate_contents:
         return content
-
-    current_lines = content.splitlines()
-    current_blocks = _candidate_table_blocks(content)
 
     # 모든 대체 후보의 표 블록을 하나의 풀로 합친다 — docling·layout-first 등
     # 어느 엔진의 표든 그리드 심판 앞에서는 동등한 후보다.
@@ -218,12 +284,7 @@ def fuse_tables_from_alternate(
     replacements: dict[int, tuple[int, list[str]]] = {}  # 시작 줄 → (끝 줄, 새 블록)
     insertions: dict[int, list[list[str]]] = {}  # 후보 줄 인덱스 뒤 → 블록들
     used_alternates: set[int] = set()
-    for reference in reference_grids:
-        current_score, current_pick = -1.0, None
-        for block_index, (grid, _, _) in enumerate(current_blocks):
-            score = teds_lite(reference, grid)
-            if score > current_score:
-                current_score, current_pick = score, block_index
+    for reference, current_score, current_pick in pending:
         alternate_scored = [
             (teds_lite(reference, grid), pool_index)
             for pool_index, (grid, _, _, _) in enumerate(pooled_blocks)
@@ -253,6 +314,20 @@ def fuse_tables_from_alternate(
 
     if not replacements and not insertions:
         return content
+
+    if replacements and not insertions and revision and revision.render() == content:
+        patches = {}
+        line = 0
+        for idx, region in enumerate(revision.regions):
+            count = len(region.raw.splitlines())
+            if region.kind == "table" and line in replacements:
+                end, rows = replacements[line]
+                if end == line + count - 1:
+                    ending = region.raw[len(region.raw.rstrip("\r\n")) :]
+                    patches[idx] = "\n".join(rows) + ending
+            line += count
+        if len(patches) == len(replacements):
+            return revision.edit(patches).render()
 
     result: list[str] = []
     # 앵커를 못 찾은(-1) 표는 문서 끝에 모아 붙인다 (원문 위치 불명).
@@ -290,9 +365,10 @@ def _insertion_anchor(
 
 def clear_fusion_cache(path: Path | str | None = None) -> None:
     """테스트/장기 실행에서 대체 후보 캐시를 비운다."""
-    if path is None:
-        _alternate_content_cache.clear()
-        return
-    key_path = str(path)
-    for key in [k for k in _alternate_content_cache if k[0] == key_path]:
-        del _alternate_content_cache[key]
+    with _cache_lock:
+        if path is None:
+            _alternate_content_cache.clear()
+            return
+        key_path = str(Path(path).resolve())
+        for key in [k for k in _alternate_content_cache if k[0] == key_path]:
+            del _alternate_content_cache[key]

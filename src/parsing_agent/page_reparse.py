@@ -108,13 +108,13 @@ def _reparse_page_with_find_tables(pdf_path: Path, page_number: int) -> str | No
     from parsing_agent.parsers import _flatten_merged_table_rows
 
     try:
+        context = get_pdf_context(pdf_path)
         with _FITZ_LOCK, fitz.open(pdf_path) as doc:
             page = doc.load_page(page_number - 1)
             elements: list[tuple[float, float, str]] = []
             table_rects: list[fitz.Rect] = []
             if hasattr(page, "find_tables"):
-                finder = page.find_tables()
-                for tbl in getattr(finder, "tables", ()):
+                for tbl in context.native_tables(page):
                     if not getattr(tbl, "bbox", None):
                         continue
                     rows = tbl.extract() or []
