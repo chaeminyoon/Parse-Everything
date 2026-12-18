@@ -175,3 +175,88 @@ def test_single_pipe_is_not_a_table_row():
         == calculate_table_structure_consistency(raw)
         == 1
     )
+
+
+def test_atomic_region_edits_and_resegmentation(monkeypatch):
+    from parsing_agent import revisions
+
+    original = Revision.build("head\n\n| A |\n|---|\n| 3 |\n\nend")
+    calls = []
+    chunks = revisions.chunks
+
+    def track(text):
+        calls.append(text)
+        return chunks(text)
+
+    monkeypatch.setattr(revisions, "chunks", track)
+    updated = original.edit({0: "intro\n", 4: "tail"})
+    assert updated.regions[2] is original.regions[2]
+    assert updated.changed == (0, 4) and calls == ["intro\n", "tail"]
+    assert updated.change(0, "<!-- page 7 -->\n").regions[2].page == 7
+    assert original.regions[2].page is None
+
+
+def test_paired_neighbors_require_distinct_decisive_local_reviews():
+    from parsing_agent.routing import nearest_preference, paired_examples
+
+    vector = dict(pages=2, chars=2000, multi=0, raster=0, ruled=1)
+    rows = [
+        (str(i), "form", parser, vote, vector)
+        for i in range(20)
+        for parser, vote in [("fast-pdf", "reject"), ("layout-first-pdf", "approve")]
+    ]
+    paired = paired_examples(rows * 2)["form"]
+    assert len(paired) == 20
+    assert nearest_preference(vector, paired) == "layout-first-pdf"
+    assert nearest_preference(dict(vector, pages=100), paired) is None
+    rows.append(("1", "form", "fast-pdf", "approve", vector))
+    assert nearest_preference(vector, paired_examples(rows)["form"]) is None
+
+
+def test_form_skips_layout_only_with_enough_evidence(tmp_path, monkeypatch):
+    import parsing_agent.workflow as workflow
+    from parsing_agent.routing import Route
+
+    runner = WorkflowRunner(WorkflowConfig(judge_api_key=None))
+    source = DocumentSource(
+        path=tmp_path / "form.pdf",
+        media_type="application/pdf",
+        run_id="test",
+        size_bytes=1,
+        extracted_text="form",
+    )
+    monkeypatch.setattr(
+        workflow,
+        "route_document",
+        lambda *args: Route("form", "layout-first-pdf", "short_ruled_compare", {}),
+    )
+    calls = []
+
+    def parse(source, names):
+        calls.extend(names)
+        return [ParseCandidate(names[0], "form", "md", metadata={"table_count": 1})]
+
+    monkeypatch.setattr(runner, "_run_parsers", parse)
+    monkeypatch.setattr(
+        runner, "_select_base_candidate", lambda source, items: items[0]
+    )
+    metrics = SimpleNamespace(total_score=0.75, text_coverage=0.98, judge_result=None)
+    monkeypatch.setattr(
+        workflow.DeterministicEvaluator, "evaluate", lambda *args: metrics
+    )
+    check = SimpleNamespace(
+        auto_processable=False, numeric_retention=0.99, review_reasons=[]
+    )
+    monkeypatch.setattr(
+        workflow,
+        "evaluate_verification_and_hitl_decision",
+        lambda *args, **kwargs: check,
+    )
+    assert runner._parse_document_node({"source": source})["routing"]["skipped_layout"]
+    assert calls == ["fast-pdf"]
+    calls.clear()
+    check.review_reasons.append("broken_header_numeric_binding")
+    assert not runner._parse_document_node({"source": source})["routing"][
+        "skipped_layout"
+    ]
+    assert calls == ["fast-pdf", "layout-first-pdf"]

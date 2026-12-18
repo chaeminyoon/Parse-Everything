@@ -37,6 +37,7 @@ def measure(path):
                 tables=r.report["document_ir"]["stats"]["table_count"],
                 coverage=round(r.metrics.text_coverage, 5),
                 profile=r.report.get("routing", {}).get("profile"),
+                skipped_layout=r.report.get("routing", {}).get("skipped_layout", False),
                 repairs=len(r.repairs),
             )
         except Exception as exc:

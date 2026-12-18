@@ -67,6 +67,9 @@ def route_document(source, base, config):
     if len(eligible) >= 2 and max(eligible.values()) - min(eligible.values()) >= 0.15:
         preferred = max(eligible, key=eligible.get)
         reason = "review_posterior"
+    learned = nearest_preference(features, config.routing_examples.get(profile, []))
+    if learned in allowed:
+        preferred, reason = learned, "paired_neighbors"
     return Route(profile, preferred, reason, features)
 
 
@@ -81,3 +84,46 @@ def train_policy(records):
         pair = counts.setdefault(profile, {}).setdefault(parser, [0, 0])
         pair[int(decision == "reject")] += 1
     return counts
+
+
+def nearest_preference(features, reviews):
+    """Vote among the nine closest distinct paired, decisive human reviews."""
+    neighbors = []
+    for vector, winner in reviews:
+        distance = sum(
+            (features[k] - vector[k]) ** 2 for k in ("multi", "ruled", "raster")
+        )
+        for k in ("pages", "chars"):
+            distance += (
+                (features[k] - vector[k]) / max(features[k], vector[k], 1)
+            ) ** 2
+        neighbors.append((distance, winner))
+    if len(neighbors) < 20:
+        return None
+    nearest = sorted(neighbors, key=lambda x: x[0])[:9]
+    if nearest[-1][0] > 0.5:
+        return None
+    for parser in ("fast-pdf", "layout-first-pdf"):
+        if sum(winner == parser for _, winner in nearest) >= 7:
+            return parser
+    return None
+
+
+def paired_examples(rows):
+    latest = {}
+    for digest, profile, parser, vote, vector in rows:
+        if parser in ("fast-pdf", "layout-first-pdf"):
+            latest.setdefault((digest, profile), {})[parser] = (vote, vector)
+    examples = {}
+    for (_, profile), pair in latest.items():
+        if len(pair) != 2 or {vote for vote, _ in pair.values()} != {
+            "approve",
+            "reject",
+        }:
+            continue
+        if pair["fast-pdf"][1] != pair["layout-first-pdf"][1]:
+            continue
+        for parser, (vote, vector) in pair.items():
+            if vote == "approve":
+                examples.setdefault(profile, []).append((vector, parser))
+    return examples

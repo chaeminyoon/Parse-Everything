@@ -307,10 +307,14 @@ class WorkflowRunner:
         parse_errors: list[dict[str, str]] = []
         candidate: ParseCandidate | None = None
         chain = self._parser_fallback_chain(preferred)
+        adaptive = route.reason == "short_ruled_compare" and preferred == "layout-first-pdf"
+        if adaptive:
+            chain = ["fast-pdf", preferred] + [name for name in chain if name not in ("fast-pdf", preferred)]
         comparisons = {}
+        skipped = False
         best_rank = ()
         for parser_name in chain:
-            if candidate is not None and parser_name != "fast-pdf":
+            if candidate is not None and parser_name not in ("fast-pdf", "layout-first-pdf"):
                 break
             try:
                 parsed_candidates = self._run_parsers(source, [parser_name])
@@ -349,7 +353,15 @@ class WorkflowRunner:
                     comparisons[parser_name] = list(rank)
                     if candidate is None or rank > best_rank:
                         candidate, best_rank = selected, rank
-                    if parser_name == preferred:
+                    if parser_name == chain[0]:
+                        if adaptive and (check.auto_processable or (
+                            metrics.text_coverage >= 0.95 and check.numeric_retention >= 0.95
+                            and (selected.metadata.get("table_count", 0) or metrics.total_score >= 0.70)
+                            and "broken_header_numeric_binding" not in check.review_reasons
+                            and "low_table_cell_similarity" not in check.review_reasons
+                        )):
+                            skipped = True
+                            break
                         continue
                 except Exception as exc:  # noqa: BLE001 - isolate individual parser failures
                     parse_errors.append({"parser": parser_name, "error": str(exc)})
@@ -372,6 +384,7 @@ class WorkflowRunner:
                 "reason": route.reason,
                 "selected": candidate.parser_name,
                 "comparisons": comparisons,
+                "skipped_layout": skipped,
             },
             "repairs": [],
             "accuracy_snapshots": [],
@@ -844,7 +857,7 @@ class WorkflowRunner:
         repairs = list(state.get("repairs") or [])
         post_loop_normalizations: list[str] = []
         if self._config.post_loop_normalization_enabled:
-            normalized_content, post_loop_normalizations = apply_table_normalizations(candidate.content)
+            normalized_content, post_loop_normalizations = apply_table_normalizations(candidate.content, revision=candidate.revision)
             if (
                 is_pdf_source(state["source"])
                 and state["source"].path.exists()

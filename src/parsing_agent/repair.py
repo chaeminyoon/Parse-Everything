@@ -5,6 +5,7 @@ from dataclasses import replace
 import re
 from typing import Any
 
+from parsing_agent.revisions import Revision, synchronize
 from parsing_agent.filetype import is_pdf
 from parsing_agent.fusion import fuse_missing_body_lines, fuse_tables_from_alternate
 from parsing_agent.toc import restore_headings_from_toc
@@ -673,7 +674,7 @@ def _split_fused_tables(text: str) -> str:
     return _join_lines(result, text)
 
 
-def apply_table_normalizations(text: str) -> tuple[str, list[str]]:
+def apply_table_normalizations(text: str, *, revision=None) -> tuple[str, list[str]]:
     """채점 루프 밖에서 도는 후처리 표 정규화.
 
     골든 라벨이 결함으로 확정한 세 가지를 다룬다: 수리 잔재 중복 제거,
@@ -687,12 +688,17 @@ def apply_table_normalizations(text: str) -> tuple[str, list[str]]:
     if _has_duplicate_table_blocks(text):
         text = _remove_duplicate_table_blocks(text)
         applied.append("remove_duplicate_table_blocks")
-    if _has_fused_table_blocks(text):
-        text = _split_fused_tables(text)
-        applied.append("split_fused_tables")
-    if _has_merged_leading_gaps(text):
-        text = _fill_merged_leading_cells(text)
-        applied.append("fill_merged_leading_cells")
+    if revision is None or revision.render()!=text:
+        revision = Revision.build(text,revision)
+    for detect, operation, name in (
+        (_has_fused_table_blocks, _split_fused_tables, "split_fused_tables"),
+        (_has_merged_leading_gaps, _fill_merged_leading_cells, "fill_merged_leading_cells"),
+    ):
+        next_revision=revision.transform(lambda r:r.kind=="table" and detect(r.raw), operation)
+        if next_revision is not revision:
+            applied.append(name)
+            revision=next_revision
+    text=revision.render()
     # 다중페이지 분할 병합 — 골든 파일럿에서 사람이 지목한 1순위 결함.
     # 오프셋 TEDS로도 채점기는 병합에 중립이라(보상 불가) 루프 밖에서 확정한다.
     merged = merge_split_tables(text)
@@ -1417,7 +1423,8 @@ class HeuristicRepairer(CandidateRepairer):
         필터링한다. 즉 모든 heuristic을 한 번에 적용하는 것이 아니라,
         route 노드가 고른 전략만 실행한다.
         """
-        updated = candidate.content
+        revision = synchronize(candidate).revision
+        updated = revision.render()
         actions: list[RepairAction] = []
         directives = _classify_repair_directives(source, candidate, metrics)
         allowed_routes = None
@@ -1426,7 +1433,14 @@ class HeuristicRepairer(CandidateRepairer):
         for directive in directives:
             if allowed_routes is not None and (directive.issue_type, directive.route_name) not in allowed_routes:
                 continue
-            transformed = directive.transform(updated)
+            if directive.transform in (_normalize_table_layout, _strip_markdown_images):
+                marker = "|" if directive.transform is _normalize_table_layout else "!["
+                revision = revision.transform(lambda r: marker in r.raw, directive.transform)
+                transformed = revision.render()
+            else:
+                transformed = directive.transform(updated)
+                if transformed != updated:
+                    revision = Revision.build(transformed, revision)
             if transformed == updated:
                 continue
             actions.append(
@@ -1448,6 +1462,7 @@ class HeuristicRepairer(CandidateRepairer):
         repaired_candidate = replace(
             candidate,
             content=updated,
+            revision=revision,
             repaired_from=repaired_from,
             metadata={
                 **candidate.metadata,
@@ -1456,6 +1471,7 @@ class HeuristicRepairer(CandidateRepairer):
                 "repair_routes": [action.route_name for action in actions if action.route_name is not None],
             },
         )
+        repaired_candidate.metadata.pop("ir_elements", None)
         return repaired_candidate, actions
 
     def plan_chunk_repairs(

@@ -28,7 +28,7 @@ from parsing_agent.models import (
 from parsing_agent.revisions import synchronize
 from parsing_agent.reporting import write_workflow_artifacts
 
-_CACHE_SCHEMA_VERSION = "v3"  # Invalidate pre-fix results with missing tables.
+_CACHE_SCHEMA_VERSION = "v4"  # Adaptive routing and region repairs.
 
 
 def compute_document_cache_key(input_path: Path, config: WorkflowConfig) -> str:

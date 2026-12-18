@@ -262,3 +262,4 @@ class WorkflowConfig:
     )
     dynamic_routing: bool = True
     routing_evidence: dict[str, dict[str, list[int]]] = field(default_factory=dict)
+    routing_examples: dict = field(default_factory=dict)

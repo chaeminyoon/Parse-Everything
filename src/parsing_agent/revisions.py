@@ -117,17 +117,45 @@ class Revision:
         return "".join(r.raw for r in self.regions)
 
     def change(self, index, raw):
-        replacement = replace(self.regions[index], raw=raw)
-        return self.build(
-            "".join(
-                r.raw
-                for r in (
-                    *self.regions[:index],
-                    replacement,
-                    *self.regions[index + 1 :],
+        if not 0 <= index < len(self.regions):
+            raise IndexError(index)
+        return self.edit({index: raw})
+
+    def edit(self, patches):
+        """Apply region edits atomically. Re-segment only when boundaries change."""
+        if not patches:
+            return self
+        if any(not 0 <= i < len(self.regions) for i in patches):
+            raise IndexError("invalid region")
+        items = list(self.regions)
+        changed = []
+        for i, raw in sorted(patches.items()):
+            old = items[i]
+            if old.raw == raw:
+                continue
+            parts = list(chunks(raw))
+            if (
+                len(parts) != 1
+                or parts[0][0] != old.kind
+                or old.kind == "page"
+                or (i + 1 < len(items) and not raw.endswith((chr(10), chr(13))))
+            ):
+                return Revision.build(
+                    "".join(patches.get(j, r.raw) for j, r in enumerate(self.regions)),
+                    self,
                 )
-            ),
-            self,
+            items[i] = Region.parse(old.kind, old.page, raw)
+            changed.append(i)
+        if not changed:
+            return self
+        digest = sha256()
+        for region in items:
+            digest.update(region.raw.encode())
+        return Revision(tuple(items), digest.hexdigest(), tuple(changed), len(changed))
+
+    def transform(self, predicate, operation):
+        return self.edit(
+            {i: operation(r.raw) for i, r in enumerate(self.regions) if predicate(r)}
         )
 
     def report(self):
@@ -166,7 +194,7 @@ class Revision:
 
 def synchronize(candidate, previous=None):
     old = previous or candidate.revision
-    if old and old.render() == candidate.content and candidate.revision is old:
+    if candidate.revision and candidate.revision.render() == candidate.content:
         return candidate
     revision = Revision.build(candidate.content, old)
     metadata = dict(candidate.metadata)

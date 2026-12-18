@@ -17,7 +17,7 @@ from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field
 
 from parsing_agent.config import WorkflowConfig
-from parsing_agent.routing import train_policy
+from parsing_agent.routing import train_policy, paired_examples
 from parsing_agent.workflow import WorkflowRunner
 
 
@@ -48,6 +48,24 @@ def create_app():
         conn.execute(
             "CREATE TABLE IF NOT EXISTS features (run_id TEXT PRIMARY KEY, digest TEXT, profile TEXT, parser TEXT)"
         )
+
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS vectors (run_id TEXT PRIMARY KEY, vector TEXT)"
+        )
+
+    def examples(exclude=""):
+        with closing(sqlite3.connect(db)) as conn:
+            rows = conn.execute(
+                """
+                SELECT f.digest,f.profile,f.parser,r.decision,v.vector FROM features f
+                JOIN reviews r ON f.run_id=r.run_id JOIN vectors v ON f.run_id=v.run_id
+                WHERE f.digest != ? ORDER BY r.rowid
+            """,
+                (exclude,),
+            )
+            return paired_examples(
+                (a, b, c, d, json.loads(e)) for a, b, c, d, e in rows
+            )
 
     def evidence(exclude=None):
         # Exclude the current document even when submitted under another run ID.
@@ -80,6 +98,7 @@ def create_app():
     def policy():
         return {
             "counts": evidence(),
+            "paired_documents": {k: len(v) for k, v in examples().items()},
             "labels": ["approve", "reject"],
             "enabled": os.getenv("PARSE_LEARN", "1") == "1",
         }
@@ -89,6 +108,9 @@ def create_app():
         started = perf_counter()
         cfg = WorkflowConfig(
             dynamic_routing=parser == "auto",
+            routing_examples=examples(digest)
+            if parser == "auto" and os.getenv("PARSE_LEARN", "1") == "1"
+            else {},
             routing_evidence=evidence(digest)
             if parser == "auto" and os.getenv("PARSE_LEARN", "1") == "1"
             else {},
@@ -117,6 +139,11 @@ def create_app():
                     result.best_candidate.parser_name,
                 ),
             )
+            if result.report["routing"]["features"]:
+                conn.execute(
+                    "INSERT INTO vectors VALUES (?,?)",
+                    (run_id, json.dumps(result.report["routing"]["features"])),
+                )
         return {
             "routing": result.report["routing"],
             "id": run_id,
