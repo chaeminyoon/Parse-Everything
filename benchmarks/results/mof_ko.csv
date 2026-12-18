@@ -1,0 +1,4 @@
+id,url,sha256,pages,parser,tables,coverage,score,decision,before_ms,after_ms,output_sha256
+38158-2,https://www.mof.go.kr/jfile/readDownloadFile.do?fileType=MOF_ARTICLE&fileTypeSeq=38158&fileNum=2,859dfcdb7b75f8ca665a4df9e2e6815ff5f2911f3409f0945de048eddee19335,65,fast-pdf,12,0.88386,0.79646,auto_accept,10955.46,10608.83,a798380fec146af5e634f9a3c9290ceb91016fb8624bdb95002ae1aced0ba0b7
+38158-3,https://www.mof.go.kr/jfile/readDownloadFile.do?fileType=MOF_ARTICLE&fileTypeSeq=38158&fileNum=3,6a9e69edf704eccdc900b7eeb292f08b3c3ceca7768d1c4f19ee88df8c824578,192,fast-pdf,91,0.89285,0.62588,human_review,5527.53,5150.48,b4ffeb56a3c939bd3f8f934badfe4f92f7b4ef68d7de35fa07e6c6ac6c959de5
+67503-2,https://www.mof.go.kr/jfile/readDownloadFile.do?fileType=MOF_ARTICLE&fileTypeSeq=67503&fileNum=2,856a36574133babc508a37ee90dd478a2509be302ffbfe4d7948be02773cf0ea,70,fast-pdf,37,0.92356,0.64653,human_review,22701.16,23605.24,7d71c400abf2b00815da218a9083fa7ccd9b1ebaed456b1f32b84172a6fec9b7
