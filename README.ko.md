@@ -14,7 +14,6 @@
   <a href="https://github.com/chaeminyoon/Parse-Everything/actions/workflows/ci.yml"><img src="https://github.com/chaeminyoon/Parse-Everything/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-yellow.svg" alt="License: MIT"></a>
   <img src="https://img.shields.io/badge/Python-3.11%2B-3776AB.svg" alt="Python 3.11+">
-  <img src="https://img.shields.io/badge/Tests-328%20passed-2ea44f.svg" alt="328 Tests Passed">
   <img src="https://img.shields.io/badge/Mode-Offline%20Keyless%20%7C%20Optional%20VLM-1f2937.svg" alt="Offline Keyless or Optional VLM">
 </p>
 
@@ -97,36 +96,15 @@ ir_path = artifacts["document_ir"]                 # outputs/demo/dredging_plan.
 
 ## 벤치마크
 
-### markitdown보다 6배 빠르고, 표 정확도는 TEDS 1.000, 오탐은 0%
+### 문서 보존과 검토 기준
 
-<p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/images/showcase/benchmark_chart.svg">
-    <source media="(prefers-color-scheme: light)" srcset="docs/images/showcase/benchmark_chart_light.svg">
-    <img alt="Parse Everything 속도 및 정식 TEDS 표 정확도 비교 차트" src="docs/images/showcase/benchmark_chart_light.svg" width="100%">
-  </picture>
-</p>
+저장소의 합성 PDF 6건에서 텍스트 오류율과 제목 F1을 평가하고, 그중 표가 있는 4건에서 TEDS를 계산합니다. 실제 사용자 문서의 정확도는 별도 측정이 필요합니다.
 
-`src/` 코드와 분리된 독립 외부 지표([benchmarks/independent_metrics.py](benchmarks/independent_metrics.py))로 6종 Ground-Truth PDF를 측정한 결과입니다.
+- 100페이지 스트레스 테스트는 표 100개, 지역별 행 300개와 합계 300개를 확인합니다.
+- 오류 주입 테스트는 수심이 뒤바뀐 경우, 부호·백분율·소수점이 사라진 경우에 검토 요청을 확인합니다. 기준 표와 행·열을 유일하게 대응할 수 있을 때 적용됩니다. 기본 기준 표 범위는 앞 40페이지입니다.
+- 기존 42건 보고서는 합성 자료가 포함된 과거 기록입니다. 과거의 합계 검사 270건 통과에는 누락된 표 10개가 반영되지 않았습니다.
 
-| 엔진 | Mean CER (낮을수록 우수) | Mean WER (낮을수록 우수) | 정식 TEDS (높을수록 우수) | Heading F1 (높을수록 우수) | 중앙 소요 시간 |
-|---|---:|---:|---:|---:|---:|
-| **Parse Everything (`fast-pdf`, 오프라인)** | **0.0000** | **0.0000** | **1.0000** | **0.9333** | **15.1 ms** |
-| [markitdown](https://github.com/microsoft/markitdown) | 0.0129 | 0.0144 | 0.6986 | 0.0000 | 90 ms (`6.0배` 느림) |
-| [pymupdf4llm](https://github.com/pymupdf/pymupdf4llm) | 0.0122 | 0.0123 | 0.8031 | 0.4958 | 150 ms (`9.9배` 느림) |
-| [opendataloader-pdf](https://github.com/opendataloader-project/opendataloader-pdf) | 0.0137 | 0.0184 | 0.5881 | 0.7694 | 280 ms (`18.5배` 느림) |
-
-### 6개 모달리티 · 실전 42종 종합 검증
-
-Apple M5 오프라인 키리스 환경 실측 — 42개 개별 문서 전체 결과는 **[benchmarks/results/EXPANDED_VALIDATION.md](benchmarks/results/EXPANDED_VALIDATION.md)**([원본 JSON](benchmarks/results/expanded_validation_results.json)) 참고:
-
-| 검증 스위트 | 케이스 | 속도 / 처리량 | 추출 품질 & 구조 | HITL / 안전성 결과 |
-|---|---:|---|---|---|
-| **실제 공개 PDF** *(178p: 한국 EIA/재해, NOAA, arXiv Transformer/BERT/Docling, 미국 IRS 1040, NIST AI RMF·SP 800-218)* | 10 | 콜드 `19.1 s` · 4워커 `13.2 s` (`13.5 p/s`) · **`--cache` `91.9 ms` (208배, 최대 478배↑)** | 평균 점수 `0.859`, 커버리지 **`97.1%`**, 수치 보존 **`94.7%`**, IR 표 `62개`, 헤더-수치 쌍 `3,292개`, 그림 `20개` | `5건 auto_accept` / `5건 human_review` *(IRS 1040 체크박스 양식 등 정직하게 격리)* |
-| **오피스 & 구조화 데이터** *(`.docx`, `.xlsx`, `.pptx`, `.odt`, `.csv` cp949, `.html`, `.yaml`, `.xml`)* | 8 | 평균 **`2.89 ms`** | 평균 점수 **`0.972`**, 커버리지 **`100.0%`** | **`8 / 8` `auto_accept`** (자동처리율 `100%`) |
-| **카메라 사진 & 스캔** *(Wikimedia 실제 사진 6종 + 회전/합계 함정 3종)* | 9 | Apple Vision **`0.17~2.06 s`** *(Tesseract 대비 최대 **7.8배↑**)* | 270도 회전 한·영 처방전 **`0.63 s` / 100% / 오타 0개**, 스페인 송장 `100%`, 1868 원장 `98.0%` | 손글씨·도트영수증·고딕체 및 Tesseract `30mg->30078`·합계 오류 송장(`91.3%` 신뢰도) 전부 `human_review (high)` 차단 |
-| **적대적 오탐 함정** *(래스터 맹점, 헤더 유실, 읽기 순서, 합계 불일치, 처방전 용량 손상, OCR 자기비교)* | 8 | 체크당 `< 5 ms` | 구조 + 도메인 불변식 가드 | **`8 / 8` 적발 (오탐률 `0.0%`)** |
-| **100페이지 표 스트레스 PDF** | 1 | **콜드 `0.156 s` (`640.2 p/s`)** · **`--cache` `18.1 ms`** | 표 합계 산술 불변식 **`270 / 270`** 전수 통과 | `auto_accept` |
+[로컬 API와 진단 실행법](docs/integrity.md)
 
 <details>
 <summary>상세 벤치마크 및 사람 라벨 파일럿 기록 (EIA 비교, LLM 풀 루프 트레이드오프, Spearman 상관 검증)</summary>
@@ -250,11 +228,11 @@ src/parsing_agent/
 ├── document_ir.py / figures.py               # 좌표 근거 Document IR (<문서>.ir.json) 및 그림 크롭
 ├── workflow.py / workflow_state.py           # LangGraph 수리 루프 및 롤백 가드
 └── repair.py / llm_repair.py / visual_repair.py / reporting.py / tracing.py / llm_usage.py
-benchmarks/   golden/   tests/ (328개)   docs/EXAMPLES.ko.md
+benchmarks/   golden/   tests/   docs/EXAMPLES.ko.md
 ```
 
 ```bash
-uv run --extra dev pytest -q                         # 328개 테스트, 오프라인, 약 3초
+uv run --extra dev pytest -q
 uv run python benchmarks/run_four_criteria_eval.py   # GT + 100p 스트레스 + 오탐 함정
 uv run python benchmarks/run_expanded_validation.py --mode core
 ```

@@ -431,12 +431,12 @@ def main() -> int:
             1 for res, _ in batch_runs if res.report["human_review_decision"]["auto_processable"]
         ),
         "stress_100p_pdf": {
-            "pre_optimization_baseline_seconds": 10.471,
+            "historical_baseline_seconds": 10.471,
             "legacy_with_pdf_context_seconds": t_100_legacy,
             "legacy_score": round(res_100_legacy.metrics.total_score, 3),
             "optimized_fast_pdf_seconds": t_100_opt,
             "optimized_score": round(res_100_opt.metrics.total_score, 3),
-            "speedup_vs_original_baseline_x": round(10.471 / max(t_100_opt, 0.001), 2),
+            "speedup_vs_historical_baseline_x": round(10.471 / max(t_100_opt, 0.001), 2),
         },
         "structural_edge_cases": {
             "multicolumn_reading_order_preserved": mc_order_ok,
@@ -448,8 +448,8 @@ def main() -> int:
             "dredging_plan_human_overall_out_of_5": dredging_human_overall,
             "dredging_plan_auto_score": round(dredging_res.metrics.total_score, 4),
             "dredging_plan_auto_decision": dredging_res.report["human_review_decision"]["decision"],
-            "golden_pilot_10docs_spearman_total_score": 0.69,
-            "golden_pilot_10docs_spearman_llm_judge": 0.73,
+            "historical_golden_pilot_10docs_spearman_total_score": 0.69,
+            "historical_golden_pilot_10docs_spearman_llm_judge": 0.73,
             "golden_labeled_docs_available": len(list((ROOT_DIR / "golden" / "labels").glob("*.json"))) - 2,
         },
         "false_positive_reduction": traps,

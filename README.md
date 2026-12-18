@@ -14,7 +14,6 @@
   <a href="https://github.com/chaeminyoon/Parse-Everything/actions/workflows/ci.yml"><img src="https://github.com/chaeminyoon/Parse-Everything/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-yellow.svg" alt="License: MIT"></a>
   <img src="https://img.shields.io/badge/Python-3.11%2B-3776AB.svg" alt="Python 3.11+">
-  <img src="https://img.shields.io/badge/Tests-328%20passed-2ea44f.svg" alt="328 Tests Passed">
   <img src="https://img.shields.io/badge/Mode-Offline%20Keyless%20%7C%20Optional%20VLM-1f2937.svg" alt="Offline Keyless or Optional VLM">
 </p>
 
@@ -97,36 +96,15 @@ ir_path = artifacts["document_ir"]                 # outputs/demo/dredging_plan.
 
 ## Benchmarks
 
-### 6x Faster Than markitdown. 1.000 True TEDS. 0% False Positives.
+### Reproducible checks
 
-<p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/images/showcase/benchmark_chart.svg">
-    <source media="(prefers-color-scheme: light)" srcset="docs/images/showcase/benchmark_chart_light.svg">
-    <img alt="Parse Everything latency and True TEDS table accuracy comparison chart" src="docs/images/showcase/benchmark_chart_light.svg" width="100%">
-  </picture>
-</p>
+The six generated reference PDFs measure text and heading recovery. Four contain reference tables for TEDS. Results on these fixtures do not estimate field accuracy.
 
-Decoupled external metrics ([benchmarks/independent_metrics.py](benchmarks/independent_metrics.py) — zero `src/` imports) on 6 deterministic ground-truth PDFs:
+- The 100-page stress test now checks for 100 tables, 300 regional rows and 300 totals.
+- Numeric mutation tests cover row swaps, signs, percentages and decimal points. The guard requires an unambiguous header and row match in reference tables (first 40 pages by default).
+- The archived 42-case report includes synthetic fixtures. Its 270 passing sum checks excluded 10 missing tables.
 
-| Engine | Mean CER (lower) | Mean WER (lower) | True TEDS (higher) | Heading F1 (higher) | Median Latency |
-|---|---:|---:|---:|---:|---:|
-| **Parse Everything (`fast-pdf`, offline)** | **0.0000** | **0.0000** | **1.0000** | **0.9333** | **15.1 ms** |
-| [markitdown](https://github.com/microsoft/markitdown) | 0.0129 | 0.0144 | 0.6986 | 0.0000 | 90 ms (`6.0x` slower) |
-| [pymupdf4llm](https://github.com/pymupdf/pymupdf4llm) | 0.0122 | 0.0123 | 0.8031 | 0.4958 | 150 ms (`9.9x` slower) |
-| [opendataloader-pdf](https://github.com/opendataloader-project/opendataloader-pdf) | 0.0137 | 0.0184 | 0.5881 | 0.7694 | 280 ms (`18.5x` slower) |
-
-### Validated Across 42 Real-World Cases (6 Modalities)
-
-Offline keyless run on Apple M5 — full per-document tables in **[benchmarks/results/EXPANDED_VALIDATION.md](benchmarks/results/EXPANDED_VALIDATION.md)** ([raw JSON](benchmarks/results/expanded_validation_results.json)):
-
-| Suite | Cases | Speed / Throughput | Quality & Structure | HITL / Safety Outcome |
-|---|---:|---|---|---|
-| **Public PDFs** *(178 pages: KR EIA/Hazard, NOAA, arXiv Transformer/BERT/Docling, IRS 1040, NIST AI RMF & SP 800-218)* | 10 | `19.1 s` cold · `13.2 s` (`13.5 p/s`, 4w) · **`91.9 ms` `--cache` (208x; max 478x)** | Mean score `0.859`, coverage **`97.1%`**, numeric **`94.7%`**, `62` IR tables, `3,292` header-numeric pairs, `20` figures | `5` `auto_accept` / `5` `human_review` *(flags IRS 1040 checkboxes & 2-col edge cases)* |
-| **Office & Data** *(`.docx`, `.xlsx`, `.pptx`, `.odt`, `.csv` cp949, `.html`, `.yaml`, `.xml`)* | 8 | **`2.89 ms`** mean | Mean score **`0.972`**, coverage **`100.0%`** | **`8 / 8` `auto_accept`** (`100%` STP) |
-| **Camera Photos & Scans** *(6 real Wikimedia photos + 3 rotated/sum-trap cases)* | 9 | Apple Vision **`0.17–2.06 s`** *(up to **7.8x** faster than Tesseract)* | 270-deg KR/EN Rx: **`0.63 s`**, `100%` conf, **0 errors**; Spanish invoice `100%`; 1868 ledger `98.0%` | Handwritten/thermal/gothic photos + Tesseract `30mg->30078` & broken-sum invoice (`91.3%` conf) blocked as `human_review (high)` |
-| **Adversarial Traps** *(raster blindness, lost headers, reading order, sum mismatch, dosage unit, OCR self-eval)* | 8 | `< 5 ms` / check | Structural + domain invariant guards | **`8 / 8` caught (`0.0%` false positives)** |
-| **100-Page Table Stress PDF** | 1 | **`0.156 s` cold (`640.2 p/s`)** · **`18.1 ms` `--cache`** | **`270 / 270`** table total-sum invariants passed | `auto_accept` |
+[Local API and regression checks](docs/integrity.md)
 
 <details>
 <summary>Deep-dive benchmark logs &amp; human-labeled pilot (EIA head-to-head, LLM loop trade-offs, Spearman alignment)</summary>
@@ -250,11 +228,11 @@ src/parsing_agent/
 ├── document_ir.py / figures.py               # Grounded Document IR (<doc>.ir.json) & figure crops
 ├── workflow.py / workflow_state.py           # LangGraph repair loop & rollback guard
 └── repair.py / llm_repair.py / visual_repair.py / reporting.py / tracing.py / llm_usage.py
-benchmarks/   golden/   tests/ (328 tests)   docs/EXAMPLES.md
+benchmarks/   golden/   tests/   docs/EXAMPLES.md
 ```
 
 ```bash
-uv run --extra dev pytest -q                         # 328 tests, offline, ~3s
+uv run --extra dev pytest -q
 uv run python benchmarks/run_four_criteria_eval.py   # GT + 100p stress + traps
 uv run python benchmarks/run_expanded_validation.py --mode core
 ```

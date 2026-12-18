@@ -24,6 +24,7 @@ import zipfile
 
 import fitz
 
+from parsing_agent.table_metrics import _extract_candidate_grids
 from parsing_agent.config import WorkflowConfig
 from parsing_agent.models import DocumentSource, EvaluationMetrics, ParseCandidate
 from parsing_agent.ocr import OcrResult
@@ -32,9 +33,7 @@ from parsing_agent.workflow import WorkflowRunner
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 RESULTS_DIR = REPO_ROOT / "benchmarks" / "results"
-DEFAULT_CORPUS_ROOT = Path(
-    "/Users/yoonchaemin/.gemini/antigravity/brain/08eca006-57fb-4c54-9c29-d64cc05756e5/scratch"
-)
+DEFAULT_CORPUS_ROOT = REPO_ROOT / "benchmarks" / "corpus"
 
 
 def _build_minimal_pptx(dest: Path) -> None:
@@ -157,7 +156,7 @@ def _collect_real_pdfs(corpus_root: Path) -> list[tuple[str, str, Path]]:
         (
             "KR_coastal_hazard_24p",
             "KR Hazard Report (HWP->PDF)",
-            Path("/Users/yoonchaemin/Downloads/Study/github-cleanup/coastal-hazard-agent/docs/assets/report-sample/coastal-hazard-report-sample.pdf"),
+            corpus_root / "real_pdfs" / "coastal-hazard-report-sample.pdf",
         ),
         ("KR_eia_dredging_plan", "KR EIA Report", REPO_ROOT / "examples" / "dredging_plan.pdf"),
         ("EN_NOAA_CO_OPS_spec", "Engineering Spec (Stitched Tables)", corpus_root / "real_pdfs" / "CO-OPS_Measurement_Spec.pdf"),
@@ -527,7 +526,7 @@ def run_adversarial_traps_suite(work_dir: Path) -> dict[str, Any]:
     return {
         "total_traps": len(traps),
         "caught": caught,
-        "false_positive_rate": round((len(traps) - caught) / max(len(traps), 1), 4),
+        "expected_reason_miss_rate": round((len(traps) - caught) / max(len(traps), 1), 4),
         "traps": results,
     }
 
@@ -552,7 +551,18 @@ def run_stress_100p(work_dir: Path) -> dict[str, Any]:
 
     inv = (r1.report.get("verification") or {}).get("invariants") or {}
     hitl = r1.report.get("human_review_decision") or {}
+    grids = _extract_candidate_grids(r1.best_candidate.content)
+    rows = [row[0] for grid in grids for row in grid[1:] if row]
+    expected = {f"{region}-{p}" for region in ("north", "south", "west") for p in range(1, 101)}
+    missing = sorted(expected.difference(rows))
+    complete = (len(grids) == 100 and not missing and len(rows) == 400
+                and inv.get("table_sums_checked") == inv.get("table_sums_passed") == 300)
     return {
+        "expected_tables": 100,
+        "markdown_tables": len(grids),
+        "expected_sums": 300,
+        "missing_rows": missing,
+        "complete": complete,
         "pages": 100,
         "cold_s": round(cold_s, 3),
         "cold_pages_per_sec": round(100.0 / max(cold_s, 1e-4), 1),
@@ -590,6 +600,8 @@ def main() -> None:
             }
             core_json.write_text(json.dumps(out, ensure_ascii=False, indent=2), encoding="utf-8")
             print(json.dumps(out, ensure_ascii=False, indent=2))
+            if not out["stress_100p"]["complete"]:
+                raise SystemExit("Missing or incorrect stress tables")
         elif args.mode == "vision":
             out = {"images_apple_vision": run_images_suite(args.corpus_root, work_dir, provider="apple-vision")}
             vision_json.write_text(json.dumps(out, ensure_ascii=False, indent=2), encoding="utf-8")
