@@ -496,28 +496,47 @@ def _block_content_cells(lines: list[str]) -> set[str]:
 
 
 def _find_duplicate_table_block(lines: list[str]) -> tuple[int, int] | None:
-    """다른 표 블록에 내용이 이미 포함된 잔재 블록의 범위를 찾는다.
-
-    수리가 표를 교체·삽입할 때 깨진 원본 조각이 표 블록으로 인식되지
-    않으면 그대로 남아 같은 내용이 두 번 등장한다 (골든 라벨 1·2호에서
-    반복 확인). 셀 단위 포함 비율로 판정하며, 작은 쪽 블록을 잔재로 본다.
-    """
+    """같은 페이지의 인접한 완전한 표에 포함된 불완전한 잔재만 제거한다."""
     blocks = _extract_strict_table_blocks(lines)
-    for i in range(len(blocks)):
-        for j in range(len(blocks)):
-            if i == j:
+
+    def complete(start: int, end: int) -> bool:
+        return any(_is_separator_row(_table_row_cells(line)) and "-" in line
+                   for line in lines[start:end])
+
+    def cells(start: int, end: int) -> set[str]:
+        # Include single-character values when checking for loss.
+        return {
+            re.sub(r"\s+", "", cell)
+            for line in lines[start:end]
+            for cell in _table_row_cells(line)
+            if cell.strip()
+        }
+
+    for i, (start, end) in enumerate(blocks):
+        # A header separator identifies a table, even when many cells repeat.
+        if complete(start, end) or len(_block_content_cells(lines[start:end])) < 3:
+            continue
+        fragment = cells(start, end)
+        for j in (i - 1, i + 1):
+            if not 0 <= j < len(blocks):
                 continue
-            small_start, small_end = blocks[i]
-            large_start, large_end = blocks[j]
-            if (small_end - small_start) > (large_end - large_start):
+            left, right = blocks[j]
+            if end - start >= right - left or not complete(left, right):
                 continue
-            small_cells = _block_content_cells(lines[small_start:small_end])
-            if len(small_cells) < 3:
+            gap = lines[end:left] if i < j else lines[right:start]
+            if any(_PAGE_MARKER_RE.fullmatch(line.strip()) for line in gap):
                 continue
-            large_text = re.sub(r"\s+", "", "".join(lines[large_start:large_end]))
-            matched = sum(1 for cell in small_cells if cell in large_text)
-            if matched / len(small_cells) >= 0.7:
-                return blocks[i]
+            # Split descriptions may be combined into one cell in the full table.
+            # A standalone number must match a complete cell, never a substring.
+            target = cells(left, right)
+            if all(
+                cell in target or (
+                    len(cell) >= 3 and not re.fullmatch(r"[+−-]?[\d.,%]+", cell)
+                    and any(cell in value for value in target)
+                )
+                for cell in fragment
+            ):
+                return start, end
     return None
 
 
@@ -659,7 +678,7 @@ def apply_table_normalizations(text: str) -> tuple[str, list[str]]:
 
     골든 라벨이 결함으로 확정한 세 가지를 다룬다: 수리 잔재 중복 제거,
     병합 해제로 빈 선두 열 값 복제, 통합표 분리. 셀 포함 검사·값 복사·
-    경계 삽입만 하므로 구조상 내용 무손실이고, 점수 루프에 넣지 않는
+    경계 삽입을 포함한다. 점수 루프에 넣지 않는
     이유는 현재 결정적 채점기가 이 정규화들을 감점하기 때문이다
     (라벨 기반 표 메트릭이 중복 잔재를 보상하는 오판 — 골든 라벨로 확인).
     적용된 변환 이름 목록을 함께 반환한다.

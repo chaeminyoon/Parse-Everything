@@ -52,6 +52,10 @@ def select_problematic_pages(
             seen.add(page_num)
             ranked_pages.append((priority, page_num))
 
+    for conflict in decision.invariants.get("numeric_conflicts", []):
+        if conflict.get("page"):
+            _add(0, conflict["page"])
+
     # 1. Raster / scanned pages when raster blindness guard fired
     if "high_raster_image_content" in reasons:
         for prof in ctx.page_profiles:

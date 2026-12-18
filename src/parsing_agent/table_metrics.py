@@ -154,7 +154,14 @@ def teds_lite_best_offset(reference: Grid, candidate: Grid, *, max_offsets: int 
 
     best = 0.0
     ref_len = len(reference)
+    # Unmatched dense rows contribute zero. Later offsets have no more
+    # remaining rows, so stop when even a perfect suffix cannot win.
+    width = len(reference[0])
+    dense = (width > 0 and all(len(row) == width and all(row) for row in reference)
+             and all(len(row) == width for row in candidate))
     for offset in candidate_offsets:
+        if dense and (len(candidate) - offset) / ref_len <= best:
+            break
         window = candidate[offset : offset + ref_len]
         if not window:
             break

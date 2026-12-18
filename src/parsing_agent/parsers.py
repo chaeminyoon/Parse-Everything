@@ -3,6 +3,7 @@ from __future__ import annotations
 from collections import Counter, defaultdict
 import base64
 import html
+import hashlib
 import json
 import mimetypes
 from pathlib import Path
@@ -1824,6 +1825,7 @@ class FastPdfParserAdapter(ParserAdapter):
                     "table_label_positions": table_label_positions,
                     "table_format": "markdown",
                     "ir_elements": ir_elements,
+                    "ir_content_sha256": hashlib.sha256(content.encode()).hexdigest(),
                 },
                 source_path=source.path,
             )

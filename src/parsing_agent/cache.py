@@ -2,18 +2,23 @@
 
 Hashes source file bytes + relevant parsing/OCR configuration (SHA-256).
 When enabled (``WorkflowConfig.result_cache_enabled=True`` or ``--cache`` CLI flag),
-repeated documents return in <2ms with identical Markdown, IR, metrics, and HITL decision.
+repeated documents reuse the saved result and materialize its artifacts.
 """
 from __future__ import annotations
 
+from dataclasses import asdict
+from uuid import uuid4
 import hashlib
 import json
 from pathlib import Path
 from typing import Any
 
 from parsing_agent.config import WorkflowConfig
+from parsing_agent.llm_usage import llm_usage_summary
+from parsing_agent.figures import extract_pdf_figures
 from parsing_agent.ingestion import detect_media_type
 from parsing_agent.models import (
+    EvaluationIssue, JudgeResult, RepairAction,
     DocumentSource,
     DocumentSummary,
     EvaluationMetrics,
@@ -22,7 +27,7 @@ from parsing_agent.models import (
 )
 from parsing_agent.reporting import write_workflow_artifacts
 
-_CACHE_SCHEMA_VERSION = "v1"
+_CACHE_SCHEMA_VERSION = "v2"  # Invalidate pre-fix results with missing tables.
 
 
 def compute_document_cache_key(input_path: Path, config: WorkflowConfig) -> str:
@@ -36,25 +41,13 @@ def compute_document_cache_key(input_path: Path, config: WorkflowConfig) -> str:
                 break
             hasher.update(chunk)
 
-    fingerprint = {
-        "parser_names": list(config.parser_names),
-        "output_format": config.output_format,
-        "ocr_enabled": config.ocr_enabled,
-        "ocr_provider": config.ocr_provider,
-        "ocr_languages": config.ocr_languages,
-        "ocr_auto_rotate": config.ocr_auto_rotate,
-        "ocr_min_confidence": config.ocr_min_confidence,
-        "min_total_score": config.min_total_score,
-        "min_text_coverage": config.min_text_coverage,
-        "max_repair_rounds": config.max_repair_rounds,
-        "emit_document_ir": config.emit_document_ir,
-        "extract_figures_enabled": config.extract_figures_enabled,
-        "page_reparse_enabled": config.page_reparse_enabled,
-        "has_judge_key": bool(config.judge_api_key),
-        "judge_model": config.judge_model if config.judge_api_key else None,
-        "ocr_vlm_base_url": config.ocr_vlm_base_url,
-    }
-    hasher.update(json.dumps(fingerprint, sort_keys=True).encode("utf-8"))
+    fingerprint = asdict(config)
+    for key in list(fingerprint):
+        if key.endswith("_api_key"):
+            fingerprint[key] = bool(fingerprint[key])
+    fingerprint["suffix"] = input_path.suffix.casefold()
+    fingerprint["mime"] = detect_media_type(input_path)
+    hasher.update(json.dumps(fingerprint, sort_keys=True, default=str).encode("utf-8"))
     return hasher.hexdigest()
 
 
@@ -105,20 +98,13 @@ def lookup_cached_result(
         format_name=str(cand_dict.get("format_name") or config.output_format),
         metadata=dict(cand_dict.get("metadata") or {}),
         source_path=resolved_input,
+        repaired_from=cand_dict.get("repaired_from"),
     )
     m_dict = payload.get("metrics") or {}
-    metrics = EvaluationMetrics(
-        text_coverage=float(m_dict.get("text_coverage", 0.0)),
-        normalized_similarity=float(m_dict.get("normalized_similarity", 0.0)),
-        structure_retention=float(m_dict.get("structure_retention", 0.0)),
-        table_preservation=float(m_dict.get("table_preservation", 0.0)),
-        empty_block_penalty=float(m_dict.get("empty_block_penalty", 0.0)),
-        repetition_penalty=float(m_dict.get("repetition_penalty", 0.0)),
-        total_score=float(m_dict.get("total_score", 0.0)),
-        table_cell_similarity=m_dict.get("table_cell_similarity"),
-        table_issues=list(m_dict.get("table_issues") or []),
-        notes=list(m_dict.get("notes") or []),
-    )
+    if m_dict.get("judge_result"):
+        m_dict["judge_result"] = JudgeResult(**m_dict["judge_result"])
+    m_dict["issues"] = [EvaluationIssue(**item) for item in m_dict.get("issues", [])]
+    metrics = EvaluationMetrics(**m_dict)
     sum_dict = payload.get("document_summary")
     summary = (
         DocumentSummary(
@@ -136,12 +122,24 @@ def lookup_cached_result(
     report["monitoring"]["cache_hit"] = True
     report["monitoring"]["cache_key"] = cache_key
 
+    monitoring = report["monitoring"]
+    monitoring["llm_usage"] = llm_usage_summary()
+    monitoring["judge_feedback_log_path"] = config.judge_feedback_log_path
+    if monitoring.get("extracted_figures", {}).get("count"):
+        figures = extract_pdf_figures(resolved_input, resolved_out, max_figures=config.extract_figures_max_count)
+        if len(figures) != monitoring["extracted_figures"]["count"]:
+            return None
+        monitoring["extracted_figures"]["paths"] = [f["image_path"] for f in figures]
+        for fig in (payload.get("document_ir") or {}).get("figures", []):
+            if fig.get("relative_path"):
+                fig["image_path"] = str(resolved_out / fig["relative_path"])
+
     result = WorkflowResult(
         source=source,
         best_candidate=candidate,
         metrics=metrics,
         document_summary=summary,
-        repairs=[],
+        repairs=[RepairAction(**a) for a in payload["repairs"]],
         report=report,
     )
 
@@ -149,8 +147,14 @@ def lookup_cached_result(
     ir_dict = payload.get("document_ir")
     if config.emit_document_ir and isinstance(ir_dict, dict):
         ir_path = resolved_out / f"{resolved_input.stem}.ir.json"
+        ir_dict["source_file"] = resolved_input.name
+        report["document_ir"]["ir_path"] = str(ir_path)
         ir_path.write_text(json.dumps(ir_dict, ensure_ascii=False, indent=2), encoding="utf-8")
 
+    result.artifacts = {
+        "parsed_output": str(resolved_out / f"{resolved_input.stem}.{candidate.format_name.lstrip('.')}"),
+        "json_report": str(resolved_out / f"{resolved_input.stem}.json"),
+    }
     artifacts = write_workflow_artifacts(result, resolved_out)
     if ir_path is not None and ir_path.exists():
         artifacts["document_ir"] = ir_path
@@ -168,6 +172,13 @@ def store_cached_result(
     """Persist ``WorkflowResult`` into the content-hash cache directory."""
     if not config.result_cache_enabled or not input_path.is_file():
         return None
+    # OCR artifacts and untracked figures require a fresh materialization.
+    if result.source.ocr_artifacts or (not config.emit_document_ir and config.extract_figures_enabled):
+        return None
+    snapshots = [
+        {**item, "content": Path(item["markdown_path"]).read_text(encoding="utf-8")}
+        for item in result.report.get("accuracy_snapshots", [])
+    ]
     cache_dir = Path(config.result_cache_dir)
     cache_dir.mkdir(parents=True, exist_ok=True)
     cache_key = compute_document_cache_key(input_path, config)
@@ -192,19 +203,10 @@ def store_cached_result(
             "content": result.best_candidate.content,
             "format_name": result.best_candidate.format_name,
             "metadata": cand_meta,
+            "repaired_from": result.best_candidate.repaired_from,
         },
-        "metrics": {
-            "text_coverage": result.metrics.text_coverage,
-            "normalized_similarity": result.metrics.normalized_similarity,
-            "structure_retention": result.metrics.structure_retention,
-            "table_preservation": result.metrics.table_preservation,
-            "empty_block_penalty": result.metrics.empty_block_penalty,
-            "repetition_penalty": result.metrics.repetition_penalty,
-            "total_score": result.metrics.total_score,
-            "table_cell_similarity": result.metrics.table_cell_similarity,
-            "table_issues": list(result.metrics.table_issues),
-            "notes": list(result.metrics.notes),
-        },
+        "metrics": asdict(result.metrics),
+        "repairs": [asdict(a) for a in result.repairs],
         "document_summary": (
             {
                 "overview": result.document_summary.overview,
@@ -213,10 +215,13 @@ def store_cached_result(
             if result.document_summary is not None
             else None
         ),
-        "report": result.report,
+        "report": {**result.report, "accuracy_snapshots": snapshots},
         "document_ir": ir_dict,
     }
-    tmp_path = entry_path.with_suffix(".tmp")
-    tmp_path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
-    tmp_path.replace(entry_path)
+    tmp_path = entry_path.with_suffix(f".{uuid4().hex}.tmp")
+    try:
+        tmp_path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+        tmp_path.replace(entry_path)
+    finally:
+        tmp_path.unlink(missing_ok=True)
     return cache_key

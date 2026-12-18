@@ -11,6 +11,7 @@ docling은 무거운 옵셔널 의존성(`uv sync --extra bench-docling`)이다.
 from __future__ import annotations
 
 import sys
+from functools import lru_cache
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import threading
@@ -30,11 +31,6 @@ except ImportError:  # pragma: no cover - 옵셔널 의존성 가드
 # DocumentConverter는 모델 로딩이 비싸므로 프로세스당 한 번만 만든다.
 _converter = None
 _docling_lock = threading.Lock()
-# 변환된 DoclingDocument 공유 캐시 — 파서 어댑터와 기준 그리드 추출이
-# 같은 PDF를 두 번 딥러닝 추론하지 않도록 통합한다.
-_document_cache: dict[tuple[str, tuple[int, ...] | None], object] = {}
-
-
 def docling_available() -> bool:
     return DocumentConverter is not None
 
@@ -70,9 +66,13 @@ def _get_converter():
 def _convert_cached_document(path: Path | str, page_numbers: list[int] | None = None):
     """Convert a PDF (or only selected 1-based heavy pages) with shared caching."""
     key_pages = tuple(sorted(set(page_numbers))) if page_numbers else None
-    cache_key = (str(path), key_pages)
-    if cache_key in _document_cache:
-        return _document_cache[cache_key]
+    resolved = Path(path).resolve()
+    stat = resolved.stat()
+    return _convert_revision(resolved, key_pages, stat.st_mtime_ns, stat.st_size)
+
+
+@lru_cache(maxsize=4)
+def _convert_revision(path, key_pages, mtime_ns, size):
     converter = _get_converter()
     if converter is None:
         return None
@@ -95,20 +95,13 @@ def _convert_cached_document(path: Path | str, page_numbers: list[int] | None = 
                 finally:
                     subset_doc.close()
             doc = converter.convert(str(subset_path)).document
-    _document_cache[cache_key] = doc
     return doc
 
 
 def clear_docling_cache(path: Path | str | None = None) -> None:
     """Clear shared Docling document and grid caches."""
-    if path is None:
-        _document_cache.clear()
-        _grid_cache.clear()
-        return
-    key_str = str(path)
-    for k in [k for k in _document_cache if k[0] == key_str]:
-        del _document_cache[k]
-    _grid_cache.pop(key_str, None)
+    # Invalidate all four slots even when only one path is requested.
+    _convert_revision.cache_clear()
 
 
 class DoclingPdfParserAdapter(ParserAdapter):
@@ -148,7 +141,7 @@ class DoclingPdfParserAdapter(ParserAdapter):
 
 
 # 문서별 그리드 캐시 — 변환이 비싸다 (모델 추론).
-_grid_cache: dict[str, list] = {}
+
 
 
 def docling_reference_grids(path) -> list[list[list[str]]]:
@@ -163,15 +156,11 @@ def docling_reference_grids(path) -> list[list[list[str]]]:
     (심판이 없는 것보다는 편향된 심판이 낫다는 실측 판단 — borderless
     골든 케이스에서 5×4 표를 정확히 복원).
     """
-    key = str(path)
-    if key in _grid_cache:
-        return _grid_cache[key]
     grids: list[list[list[str]]] = []
     if docling_available():
         try:
-            document = _convert_cached_document(key)
+            document = _convert_cached_document(path)
             if document is None:
-                _grid_cache[key] = grids
                 return grids
             for table in document.tables:
                 frame = table.export_to_dataframe(document)
@@ -187,5 +176,4 @@ def docling_reference_grids(path) -> list[list[list[str]]]:
                     grids.append(rows)
         except Exception:  # noqa: BLE001 - 시각 그리드 실패는 심판 부재로 돌아갈 뿐이다
             grids = []
-    _grid_cache[key] = grids
     return grids

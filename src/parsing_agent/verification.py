@@ -15,6 +15,7 @@ from dataclasses import dataclass, field
 import re
 from typing import Any
 
+from parsing_agent.numeric_cells import numeric_conflicts
 from parsing_agent.config import WorkflowConfig
 from parsing_agent.evaluation import (
     _extract_markdown_table_blocks,
@@ -77,6 +78,7 @@ def _extract_table_header_numeric_pairs(grid: Grid) -> list[tuple[str, str]]:
 def calculate_header_numeric_binding(
     candidate_text: str,
     reference_grids: list[Grid] | None = None,
+    *, conflicts: list[dict] | None = None,
 ) -> dict[str, Any]:
     """Verify that numeric values inside tables stay bound to valid column headers.
 
@@ -115,6 +117,8 @@ def calculate_header_numeric_binding(
             "unbound_numeric_cells": 0,
         }
 
+    if conflicts is not None:
+        conflicts.extend(numeric_conflicts(reference_grids or [], cand_grids))
     total_numeric = 0
     bound_numeric = 0
     cand_pair_counter: Counter[tuple[str, str]] = Counter()
@@ -318,18 +322,32 @@ def evaluate_verification_and_hitl_decision(
         source_text = ""
     candidate_text = candidate.content or ""
 
+    pages: list[int] = []
     if reference_grids is None and is_pdf_source(source) and source.path.exists():
         try:
             from parsing_agent.pdf_context import get_pdf_context
 
-            reference_grids = get_pdf_context(source.path).get_reference_grids(
+            ctx = get_pdf_context(source.path)
+            tables = ctx.get_ruled_tables(
                 max_pages=getattr(config, "table_cell_metric_max_pages", 40)
             )
+            reference_grids = []
+            for tbl in tables:
+                grid = tbl.normalized_grid
+                if len(grid) >= 2 and max(map(len, grid)) >= 2:
+                    reference_grids.append(grid)
+                    pages.append(tbl.page_number)
         except Exception:
             reference_grids = None
 
     numeric_retention = calculate_numeric_retention(source_text, candidate_text) if source_text else 1.0
-    binding_info = calculate_header_numeric_binding(candidate_text, reference_grids=reference_grids)
+    conflicts: list[dict] = []
+    binding_info = calculate_header_numeric_binding(
+        candidate_text, reference_grids=reference_grids, conflicts=conflicts
+    )
+    for conflict in conflicts:
+        if pages:
+            conflict["page"] = pages[conflict["reference_table"] - 1]
     header_binding = float(binding_info["score"])
     reading_order = calculate_reading_order_consistency(source_text, candidate_text) if source_text else 1.0
     table_col_consistency = calculate_table_structure_consistency(candidate_text)
@@ -415,6 +433,16 @@ def evaluate_verification_and_hitl_decision(
             f"(checked={binding_info['numeric_cells_checked']}, unbound={binding_info['unbound_numeric_cells']})"
         ),
     )
+
+    if conflicts:
+        _add_check(
+            "numeric_cell_identity", passed=False, value=len(conflicts), threshold=0,
+            severity="critical", reason_code="numeric_cell_mismatch",
+            detail="; ".join(
+                f"Table {c['reference_table']} / {c['row']} / {c['column']}: "
+                f"{c['expected']} -> {c['actual']}" for c in conflicts[:5]
+            ),
+        )
 
     # 5. Table column structure consistency
     min_col_consistency = 0.90
@@ -591,6 +619,11 @@ def evaluate_verification_and_hitl_decision(
                 else "; ".join(v["detail"] for v in v_list[:3])
             ),
         )
+
+    if conflicts:
+        invariant_report["numeric_conflicts"] = conflicts
+        invariant_report["passed"] = False
+        invariants_clear = False
 
     # Composite consistency score
     consistency_components = [

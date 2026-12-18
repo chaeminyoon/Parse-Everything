@@ -14,7 +14,7 @@ from typing import Any
 from parsing_agent.models import DocumentSource, ParseCandidate
 from parsing_agent.table_metrics import parse_markdown_table_grid
 
-_NUMBER_RE = re.compile(r"(?<![A-Za-z0-9])\d+(?:,\d{3})*(?:\.\d+)?%?(?![A-Za-z0-9])")
+_NUMBER_RE = re.compile(r"(?<![A-Za-z0-9])[+−-]?\d+(?:,\d{3})*(?:\.\d+)?%?(?![A-Za-z0-9])")
 _PAGE_MARKER_RE = re.compile(r"^\s*<!--\s*page\s+(\d+)\s*-->\s*$")
 _HEADING_RE = re.compile(r"^\s{0,3}(#{1,6})\s+(.+?)\s*#*\s*$")
 _LIST_RE = re.compile(r"^\s*(?:[-*+•·◦▪●]|\d+[.)])\s+")

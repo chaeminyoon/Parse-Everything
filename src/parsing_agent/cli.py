@@ -176,6 +176,9 @@ def main(argv: list[str] | None = None) -> int:
                 f"Decision: {hitl.get('decision', 'unknown')} "
                 f"(confidence={hitl.get('confidence', 0.0):.3f}, priority={hitl.get('review_priority', 'none')}{reasons_text})"
             )
+        for issue in result.report.get("verification", {}).get("invariants", {}).get("numeric_conflicts", [])[:5]:
+            print(f"Page {issue.get('page', '?')} | {issue['row']} / {issue['column']} | "
+                  f"reference={issue['expected']} output={issue['actual']}")
         if result.document_summary is not None:
             stats = result.document_summary.stats
             print(f"Document: {result.document_summary.file_name}")

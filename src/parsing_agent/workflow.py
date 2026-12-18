@@ -5,9 +5,11 @@
 """
 from __future__ import annotations
 
+from contextvars import copy_context
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 import json
+import hashlib
 from pathlib import Path
 import re
 from uuid import uuid4
@@ -145,6 +147,14 @@ class WorkflowRunner:
             graph_state = self._graph.invoke({"source": source}, config=invoke_config)
         result = graph_state["result"]
         materialized_source = self._materialize_source_text(source)
+        # Preserve geometry only while it describes the current candidate.
+        meta = result.best_candidate.metadata
+        if meta.get("ir_elements") and meta.get("ir_content_sha256") and (
+            meta["ir_content_sha256"] != hashlib.sha256(result.best_candidate.content.encode()).hexdigest()
+        ):
+            meta = dict(meta)
+            meta.pop("ir_elements")
+            result.best_candidate = replace(result.best_candidate, metadata=meta)
         extracted_figures: list[dict[str, object]] = []
         if (
             self._config.extract_figures_enabled
@@ -216,19 +226,28 @@ class WorkflowRunner:
     ) -> list[tuple[WorkflowResult, dict[str, Path]]]:
         """Process multiple documents concurrently using isolated per-document runners."""
         resolved_paths = [Path(p) for p in input_paths]
-        if len(resolved_paths) <= 1 or max_workers <= 1:
-            return [self.run(path, Path(output_dir) / path.stem) for path in resolved_paths]
+        # Keep existing names for unique stems, including names like report-2.
+        reserved = {p.stem.casefold() for p in resolved_paths}
+        used: set[str] = set()
+        jobs = []
+        for path in resolved_paths:
+            name = path.stem
+            if name.casefold() in used:
+                number = 2
+                while f"{name}-{number}".casefold() in reserved | used:
+                    number += 1
+                name = f"{name}-{number}"
+            used.add(name.casefold())
+            jobs.append((path, Path(output_dir) / name))
+        if len(jobs) <= 1 or max_workers <= 1:
+            return [self.run(*job) for job in jobs]
 
-        def _run_one(path: Path) -> tuple[WorkflowResult, dict[str, Path]]:
-            worker_runner = WorkflowRunner(
-                config=self._config,
-                parser_registry=self._parser_registry,
-            )
-            return worker_runner.run(path, Path(output_dir) / path.stem)
+        def _run_one(job):
+            runner = WorkflowRunner(config=self._config, parser_registry=self._parser_registry)
+            return runner.run(*job)
 
-        workers = min(max_workers, len(resolved_paths))
-        with ThreadPoolExecutor(max_workers=workers) as pool:
-            return list(pool.map(_run_one, resolved_paths))
+        with ThreadPoolExecutor(max_workers=min(max_workers, len(jobs))) as pool:
+            return list(pool.map(_run_one, jobs))
 
     def get_graph(self):
         return self._graph.get_graph()
@@ -556,18 +575,13 @@ class WorkflowRunner:
                 if chunk_tasks:
                     if len(chunk_tasks) > 1:
                         with ThreadPoolExecutor(max_workers=min(len(chunk_tasks), 4)) as pool:
-                            chunk_outputs = list(
-                                pool.map(
-                                    lambda task: self._repair_chunk_node(
-                                        {
-                                            "source": source,
-                                            "task": task,
-                                            "candidate": repaired_candidate,
-                                        }
-                                    )["repair_task_results"],
-                                    chunk_tasks,
-                                )
-                            )
+                            futures = [
+                                pool.submit(copy_context().run, self._repair_chunk_node, {
+                                    "source": source, "task": task, "candidate": repaired_candidate,
+                                })
+                                for task in chunk_tasks
+                            ]
+                            chunk_outputs = [f.result()["repair_task_results"] for f in futures]
                         repair_task_results = [
                             result for batch in chunk_outputs for result in batch
                         ]
@@ -765,9 +779,6 @@ class WorkflowRunner:
         repairs = list(state.get("repairs") or [])
         post_loop_normalizations: list[str] = []
         if self._config.post_loop_normalization_enabled:
-            # 채점 루프가 끝난 뒤의 무손실 표 정규화. 현재 결정적 채점기가
-            # 이 정규화들을 감점하기 때문에(라벨 기반 표 메트릭의 오판)
-            # 루프 안이 아니라 여기서 적용한다 — apply_table_normalizations 참고.
             normalized_content, post_loop_normalizations = apply_table_normalizations(candidate.content)
             if (
                 is_pdf_source(state["source"])
@@ -780,12 +791,14 @@ class WorkflowRunner:
                 )
                 if recovered_count > 0:
                     post_loop_normalizations.append("recover_borderless_tables")
-            if post_loop_normalizations:
-                candidate = replace(candidate, content=normalized_content)
-                metrics.notes.append(
-                    "Post-loop table normalizations applied after scoring "
-                    f"(metrics reflect pre-normalization content): {', '.join(post_loop_normalizations)}"
+            if post_loop_normalizations and normalized_content != candidate.content:
+                metadata = dict(candidate.metadata)
+                metadata.pop("ir_elements", None)
+                candidate = replace(candidate, content=normalized_content, metadata=metadata)
+                metrics = self._evaluator.evaluate(
+                    self._materialize_source_text(state["source"]), candidate
                 )
+                metrics.notes.append("Re-evaluated final tables: " + ", ".join(post_loop_normalizations))
         materialized_source = self._materialize_source_text(state["source"])
         gate_failures = self._quality_gate_failures(metrics)
         rollback_events = list(state.get("rollback_events") or [])
@@ -838,6 +851,15 @@ class WorkflowRunner:
                         new_hitl.header_numeric_binding >= hitl_decision.header_numeric_binding - 0.05
                         and len(new_hitl.review_reasons) <= len(hitl_decision.review_reasons)
                     )
+                    # A lost row can hide a mismatch. Require the corrected
+                    # cell to exist before adopting a replacement page.
+                    from parsing_agent.numeric_cells import confirms_corrections
+                    if not confirms_corrections(
+                        hitl_decision.invariants.get("numeric_conflicts", []), reparsed_candidate.content
+                    ):
+                        no_consistency_regression = False
+                    if "numeric_cell_mismatch" in new_hitl.review_reasons:
+                        no_consistency_regression = False
                     improved = no_consistency_regression and (
                         new_metrics.total_score > metrics.total_score + 0.005
                         or (new_hitl.auto_processable and not hitl_decision.auto_processable and new_metrics.total_score >= metrics.total_score - 0.01)

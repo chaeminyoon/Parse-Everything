@@ -1229,16 +1229,12 @@ class DeterministicEvaluator(CandidateEvaluator):
         self._config = config
         self._judge = judge
         # PDF 표 그리드 추출은 비싸므로 문서 경로별로 캐시한다 (수리 라운드마다 재평가되므로).
-        self._pdf_grid_cache: dict[str, list] = {}
 
     def _reference_table_grids(self, source: DocumentSource) -> list:
-        cache_key = str(source.path)
-        if cache_key not in self._pdf_grid_cache:
-            self._pdf_grid_cache[cache_key] = extract_reference_grids(
-                source.path,
-                max_pages=getattr(self._config, "table_cell_metric_max_pages", 40),
-            )
-        return self._pdf_grid_cache[cache_key]
+        # PDF context already caches by file revision. Never cache by path alone.
+        return extract_reference_grids(
+            source.path, max_pages=getattr(self._config, "table_cell_metric_max_pages", 40)
+        )
 
     def evaluate(self, source: DocumentSource, candidate: ParseCandidate) -> EvaluationMetrics:
         """candidate 하나를 평가해서 workflow가 쓰는 최종 metric을 만든다.

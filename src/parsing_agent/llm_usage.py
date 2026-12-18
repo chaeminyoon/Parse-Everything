@@ -2,13 +2,12 @@
 
 judge, LLM 텍스트 수리, 비전 표 복구가 각각 얼마나 호출됐고 얼마나
 걸렸는지를 리포트의 `monitoring.llm_usage`로 남기기 위한 모듈이다.
-수집기는 프로세스 전역이며 run 시작 시 reset된다 — 한 프로세스에서
-동시에 여러 run을 돌리면 집계가 섞이므로, 그 경우 run 단위 격리가
-필요하다 (현재 배포 형태는 celery task당 단일 run이라 문제 없음).
+실행별 ContextVar에 집계기를 두고 수리 작업에 전달한다.
 """
 
 from __future__ import annotations
 
+from contextvars import ContextVar
 import threading
 from dataclasses import dataclass
 from typing import Any
@@ -90,11 +89,19 @@ class _UsageCollector:
         }
 
 
-_collector = _UsageCollector()
+_current: ContextVar[_UsageCollector | None] = ContextVar("usage", default=None)
+
+
+def _collector() -> _UsageCollector:
+    collector = _current.get()
+    if collector is None:
+        collector = _UsageCollector()
+        _current.set(collector)
+    return collector
 
 
 def reset_llm_usage() -> None:
-    _collector.reset()
+    _current.set(_UsageCollector())
 
 
 def record_llm_call(
@@ -108,7 +115,7 @@ def record_llm_call(
     error: str | None = None,
 ) -> None:
     prompt_tokens, completion_tokens = extract_token_usage(response_payload)
-    _collector.record(
+    _collector().record(
         LLMCallRecord(
             stage=stage,
             model=model,
@@ -123,7 +130,7 @@ def record_llm_call(
 
 
 def llm_usage_summary() -> dict[str, Any]:
-    return _collector.summary()
+    return _collector().summary()
 
 
 def extract_token_usage(response_payload: dict[str, Any] | None) -> tuple[int | None, int | None]:
