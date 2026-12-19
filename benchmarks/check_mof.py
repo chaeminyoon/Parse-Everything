@@ -10,7 +10,7 @@ def compare(path):
     with (
         Path(__file__)
         .with_name("results")
-        .joinpath("mof_ko.csv")
+        .joinpath("mof_accuracy.csv")
         .open(encoding="utf8") as stream
     ):
         expected = {r["sha256"]: r for r in csv.DictReader(stream)}

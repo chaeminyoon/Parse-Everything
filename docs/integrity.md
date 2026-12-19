@@ -12,7 +12,7 @@ uv run --frozen --extra dev python -m pytest -q tests/test_parse_everything_audi
 
 The 100-page generated fixture must retain all 100 tables, including the first ten. The test compares each output row and 300 sums against the generator's expected values. A passing arithmetic check alone cannot detect an omitted table. Historical results in benchmarks/results predate this fix. The expanded benchmark accepts --corpus-root and looks for optional PDFs under real_pdfs and expanded_corpus/pdfs. The Korean coastal sample belongs in real_pdfs/coastal-hazard-report-sample.pdf. Missing external files are skipped. Use the per-run document count.
 
-Numeric checks use reference grids from the PDF context. They compare unambiguous rows under matching headers, normalize valid thousands separators and retain sign and unit. A disagreement triggers numeric_cell_mismatch. See report.verification.invariants.numeric_conflicts in the JSON report. Corrected pages must contain evidence of the expected value. Repeated keys, undetected tables, OCR-only pages and units embedded in prose need separate verification. The default reference limit is 40 pages. Confidence is a score, not a calibrated probability.
+Numeric checks use reference grids from the PDF context. They compare unambiguous rows under matching headers, normalize valid thousands separators and retain sign and unit. A disagreement triggers numeric_cell_mismatch. See report.verification.invariants.numeric_conflicts in the JSON report. Corrected pages must contain evidence of the expected value. Repeated keys, undetected tables, OCR-only pages and units embedded in prose need separate verification. Ruled-table verification now covers all pages by default. Confidence is a score, not a calibrated probability.
 
 ## Operational changes
 
@@ -86,7 +86,7 @@ uv run --frozen --extra dev python -m benchmarks.check_mof mof.jsonl
 
 The [paired measurements](../benchmarks/results/mof_selective.csv) compare f6c1cea with c3c6c0f on the three PDFs in the Korean manifest. Native PyMuPDF detections are detached from the page and cached in the document context. A completed empty detection is reusable. Exceptions leave the page eligible for retry. Vector-derived tables are kept separate from native detections. Long PDFs use smaller work units so free workers can pick up later pages. Results are assembled in page order.
 
-Cross-parser fusion ranks current tables first. If the best possible score of 1 cannot beat a current match by the required margin, it skips alternate work for that reference. For mapped references the layout parser visits only pages containing unresolved grids. Identical grids on multiple pages keep all matches. The existing reference extraction limit is 40 pages. Unmapped references and engines without page selection retain whole-document fallback. Direct table swaps can patch IR regions. Insertions and mixed edits retain the text adapter.
+Cross-parser fusion ranks current tables first. If the best possible score of 1 cannot beat a current match by the required margin, it skips alternate work for that reference. For mapped references the layout parser visits only pages containing unresolved grids. Ambiguous repeated grids with page markers are skipped. References now cover all pages. Unmapped references and engines without page selection retain whole-document fallback. Direct table swaps can patch IR regions. Insertions and mixed edits retain the text adapter.
 
 To reproduce single-worker measurements, use the new benchmark module in both runs, setting PYTHONPATH to the desired checkout's src directory followed by the current repository root. Use a fresh process and output file per run.
 
@@ -99,3 +99,29 @@ PYTHONPATH="$PWD/src:$PWD" .venv/bin/python -m benchmarks.profile_tables /path/t
 The single-worker harness counts calls to Page.find_tables and repeat visits to the same PDF page. Two runs per version preserved all three output hashes, scores, table counts, coverage and decisions. The 70-page plan fell from 112 calls to 45 with zero repeat visits. Mean elapsed time fell from 20.11 to 15.17 seconds on that input. Aggregate elapsed time fell 13.5%. The 65-page and 192-page inputs took 6.4% and 0.3% longer respectively. Background work overlapped some timings. These few runs establish the call reduction more reliably than the latency change.
 
 Four-worker checks used PARSING_AGENT_MULTICORE_WORKERS=4 and benchmarks.real_corpus.measure sequentially on 67503-2, 38158-2 and 38158-3 in fresh processes. The original version took 18.27 seconds total in one pass. Revised passes took 17.97 and 15.60 seconds. Hashes and decisions matched. Worker counts are independent of the single-worker call instrumentation.
+
+### Korean accuracy development set
+
+The [new regression manifest](../benchmarks/results/mof_accuracy.csv) supersedes the historical output hashes in mof_ko.csv. Retain the original source URLs and input hashes. The coverage and internal scores are diagnostics. The change in reference scope affects score comparisons. Set PARSING_AGENT_TABLE_CELL_METRIC_MAX_PAGES to a positive number to cap deterministic evaluation and verification. Fusion and page recovery can still consult all pages.
+
+The development labels were transcribed by the coding assistant from rendered PDF pages. They cover selected cells and groups, with no independent human adjudication. Physical page numbers include covers. The order check requires all group items in sequence after the correct heading without intervening items or headings from other groups. Numeric cells require a unique exact row, column and value after whitespace and quote normalization.
+
+| Source and page | Before f11df66 | Current |
+| --- | ---: | ---: |
+| 38158-2 p29, year and metric bindings | 0/6 | 6/6 |
+| 38158-2 p29, numbered groups | 0/3 | 3/3 |
+| 38158-3 p11, area change | 3/3 | 3/3 |
+| 67503-2 p29, growth and container traffic | 14/16 | 16/16 |
+
+Run the following on a directory containing the three PDF inputs and a flat directory of parsed Markdown files named by manifest ID.
+
+```bash
+uv run --frozen --extra dev python -m benchmarks.korean_gold /path/to/markdown
+uv run --frozen --extra dev python -m benchmarks.fit_panel /path/to/mof
+```
+
+The offline fitter searches vertical tolerances from 1 to 12 PDF points. Each correct labeled value adds one point and each wrong binding costs two. The six training cells from 38158-2 select 6 points, tied with 7 through 12. The default remains 7. Set PARSING_AGENT_PANEL_TOLERANCE for a separate trial. This fits one geometry parameter on a single development page. It does not establish performance on unseen layouts.
+
+The numeric_binding report compares extracted reference grids with Markdown tables. It counts unique matches, mismatches, ambiguous joins and missing keys. Grid extraction itself can be wrong. The 192-page annex had 106 ambiguous quantities and the 70-page plan had 115 unmatched quantities. Both still require review. The plan also triggered low table similarity with all pages included. The 65-page document retained auto-accept, with token overlap changing from 88.39% to 87.97%.
+
+Use --vision-page-retry only when the configured Vision endpoint is authorized to receive rendered flagged pages. It is off by default. --no-ocr disables this retry. The retry requires confidence of at least 0.90, no illegible spans, no injected page markers and matching numeric tokens from the source text layer. This conservative guard can reject raster-only pages with numbers. The workflow then re-evaluates and can roll back the proposal. Only simulated VLM responses were exercised.
