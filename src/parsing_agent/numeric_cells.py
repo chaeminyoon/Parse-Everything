@@ -7,7 +7,7 @@ import re
 from parsing_agent.table_metrics import Grid
 
 _NUMBER = re.compile(
-    r"([+−-]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?)\s*([%a-zA-Z°℃㎡㎥㎢가-힣/²³]*)"
+    r"([+−△-]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?)\s*([%a-zA-Z°℃㎡㎥㎢가-힣/²³]*)"
 )
 
 
@@ -15,7 +15,9 @@ def quantity(value: str):
     match = _NUMBER.fullmatch(value.strip())
     if not match:
         return None
-    return Decimal(match[1].replace(",", "").replace("−", "-")), match[2]
+    return Decimal(
+        match[1].replace(",", "").replace("−", "-").replace("△", "-")
+    ), match[2]
 
 
 def _index(grids: list[Grid]):
@@ -103,4 +105,29 @@ def binding_metrics(reference, candidate):
         ambiguous=ambiguous,
         mismatched=total - correct - missing - ambiguous,
         recall=correct / total if total else None,
+    )
+
+
+def page_binding_metrics(reference, pages, text):
+    """Compare within physical pages. Missing marked pages count as misses."""
+    from parsing_agent.table_metrics import _extract_candidate_grids
+
+    parts = re.split(r"(?m)^<!-- page (\d+) -->\s*$", text)
+    if not pages or len(reference) != len(pages) or len(parts) < 3:
+        return None
+    candidates = defaultdict(list)
+    for page, body in zip(parts[1::2], parts[2::2], strict=True):
+        candidates[int(page)].extend(_extract_candidate_grids(body))
+    sources = defaultdict(list)
+    for page, grid in zip(pages, reference, strict=True):
+        sources[page].append(grid)
+    counts = dict.fromkeys(
+        ("total", "correct", "missing", "ambiguous", "mismatched"), 0
+    )
+    for page, grids in sources.items():
+        score = binding_metrics(grids, candidates[page])
+        for name in counts:
+            counts[name] += score[name]
+    return dict(
+        counts, recall=counts["correct"] / counts["total"] if counts["total"] else None
     )

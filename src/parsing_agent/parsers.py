@@ -1140,34 +1140,77 @@ def _flatten_merged_table_rows(
                     if not grid[rr][c0]:
                         grid[rr][c0] = anchor_val
 
-    # 2. Combine 2-level parent/child headers into "Parent / Child" so numeric-header binding is preserved.
-    if len(grid) >= 3:
-        row0 = grid[0]
-        row1 = grid[1]
-        has_row0_colspan = any(
-            span is not None and span[1] > 1 for (r, _c), span in spans.items() if r == 0
-        ) or any(not cell for cell in row0[1:])
-        row1_non_empty = [cell for cell in row1 if cell]
-        row1_numeric = sum(1 for cell in row1_non_empty if _FAST_NUMERIC_CELL_RE.match(cell))
-        row1_is_subheader = (
-            bool(row1_non_empty)
-            and row1_numeric == 0
-            and len(row1_non_empty) >= max(2, col_count // 2)
-            and has_row0_colspan
-            and all(len(c) <= 80 for c in row1_non_empty)
+    # Follow explicit horizontal groups through up to three header tiers.
+    depth = 1
+    for level in range(min(2, len(grid) - 2)):
+        groups = [
+            (c, span[1])
+            for (r, c), span in spans.items()
+            if r == level and span and 1 < span[1] <= 6
+        ]
+        parent, child = grid[level], grid[level + 1]
+        if not groups and (level or not any(not cell for cell in parent[1:])):
+            break
+        labels = [v for v in child if v]
+        if len(labels) < max(2, col_count // 2) or any(len(v) > 80 for v in labels):
+            break
+        years = [v for v in child[1:] if v]
+        year_header = (
+            groups
+            and child[0] in ("", parent[0])
+            and len(set(years)) >= 2
+            and all(re.fullmatch(r"(?:19|20)\d{2}년?", v) for v in years)
         )
-        if row1_is_subheader:
-            filled_row0 = list(row0)
+        if not year_header and any(_FAST_NUMERIC_CELL_RE.match(v) for v in labels):
+            break
+        if level and child[0] not in ("", parent[0]):
+            break
+        if level == 0:
             for c in range(1, col_count):
-                if not filled_row0[c] and filled_row0[c - 1] and len(filled_row0[c - 1]) <= 80:
-                    filled_row0[c] = filled_row0[c - 1]
-            combined_header: list[str] = []
-            for p, ch in zip(filled_row0, row1, strict=False):
-                if p and ch and p != ch:
-                    combined_header.append(f"{p} / {ch}")
-                else:
-                    combined_header.append(p or ch)
-            grid = [combined_header, *grid[2:]]
+                if (
+                    child[c] == "%"
+                    and not parent[c]
+                    and re.search("증감|변동|change", parent[c - 1], re.I)
+                ):
+                    parent[c] = parent[c - 1]
+        for c, width in groups:
+            if len(parent[c]) <= 80:
+                for k in range(c + 1, c + width):
+                    parent[k] = parent[k] or parent[c]
+        if not groups:
+            for c in range(1, col_count):
+                if not parent[c] and len(parent[c - 1]) <= 80:
+                    parent[c] = parent[c - 1]
+        depth += 1
+    if depth > 1:
+        header = [
+            " / ".join(dict.fromkeys(v for v in column if v))
+            for column in zip(*grid[:depth], strict=True)
+        ]
+        grid = [header, *grid[depth:]]
+    # Expand synchronized lines after span propagation, before dropping columns.
+    expanded = [grid[0]]
+    for raw, row in zip(rows[depth:], grid[1:], strict=False):
+        lines = [str(v or "").splitlines() for v in raw]
+        if (
+            len(lines) == col_count
+            and col_count >= 3
+            and len(lines[0]) > 1
+            and len(set(lines[0])) == len(lines[0])
+            and all(len(col) == len(lines[0]) for col in lines)
+            and all(re.search("[가-힣A-Za-z]", v) for v in lines[0])
+            and all(
+                re.fullmatch(r"[△▲−+-]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?%?", v)
+                for col in lines[1:]
+                for v in col
+            )
+        ):
+            expanded.extend(
+                [_clean_cell(v) for v in parts] for parts in zip(*lines, strict=True)
+            )
+        else:
+            expanded.append(row)
+    grid = expanded
 
     # 3. Drop completely empty columns after flattening
     non_empty_rows = [row for row in grid if any(row)]

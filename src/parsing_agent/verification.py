@@ -29,7 +29,11 @@ from parsing_agent.models import (
     ParseCandidate,
     load_document_source_text,
 )
-from parsing_agent.numeric_cells import numeric_conflicts, binding_metrics
+from parsing_agent.numeric_cells import (
+    numeric_conflicts,
+    binding_metrics,
+    page_binding_metrics,
+)
 from parsing_agent.revisions import NUMBER_RE as _NUMBER_RE
 from parsing_agent.revisions import normalize_number as _normalize_number
 from parsing_agent.table_metrics import Grid, parse_markdown_table_grid
@@ -645,6 +649,10 @@ def evaluate_verification_and_hitl_decision(
 
         invariant_report["numeric_binding"] = binding_metrics(
             reference_grids, _extract_candidate_grids(candidate_text)
+        )
+
+        invariant_report["page_numeric_binding"] = page_binding_metrics(
+            reference_grids, pages, candidate_text
         )
         invariant_report["reference_table_count"] = len(reference_grids)
         invariant_report["reference_table_pages"] = sorted(set(pages))

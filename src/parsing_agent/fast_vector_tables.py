@@ -36,6 +36,40 @@ def _normalize_cell(text: str | None) -> str:
     return _clean_span_text(text).lower()
 
 
+def aligned_lines(buckets, tolerance=2.0):
+    """Retain physical lines only for parallel label + numeric columns."""
+    if len(buckets) < 3 or any(len(bucket) < 2 for bucket in buckets):
+        return None
+    columns = []
+    for bucket in buckets:
+        lines = []
+        for y, x, text in sorted(bucket):
+            if not lines or y - lines[-1][0] > tolerance:
+                lines.append((y, []))
+            lines[-1][1].append((x, text))
+        if len(lines) < 2 or (columns and len(lines) != len(columns[0])):
+            return None
+        columns.append(lines)
+    result = []
+    for line in zip(*columns, strict=True):
+        heights = [cell[0] for cell in line]
+        if max(heights) - min(heights) > tolerance:
+            return None
+        row = [
+            _clean_span_text(" ".join(t for x, t in sorted(tokens)))
+            for _, tokens in line
+        ]
+        if not re.search("[가-힣A-Za-z]", row[0]) or not all(
+            re.fullmatch(r"[△▲−+-]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?%?", v)
+            for v in row[1:]
+        ):
+            return None
+        result.append(row)
+    if len({row[0] for row in result}) != len(result):
+        return None
+    return ["\n".join(col) for col in zip(*result, strict=True)]
+
+
 @dataclass(frozen=True, slots=True)
 class FastVectorTable:
     bbox: tuple[float, float, float, float]
@@ -396,6 +430,7 @@ def extract_fast_vector_tables(
         cell_buckets: list[list[list[tuple[float, float, str]]]] = [
             [[] for _ in range(col_count)] for _ in range(row_count)
         ]
+        physical = {}
         for sx0, sy0, sx1, sy1, stext in table_tokens:
             cx = (sx0 + sx1) * 0.5
             cy = (sy0 + sy1) * 0.5
@@ -411,6 +446,66 @@ def extract_fast_vector_tables(
                 c_idx = col_count - 1
             ar, ac = anchor_map[r_idx][c_idx]
             cell_buckets[ar][ac].append((sy0, sx0, stext))
+            if has_spanning:
+                physical.setdefault((r_idx, c_idx), []).append((sy0, sx0, stext))
+
+        # A partially ruled body can have horizontal walls only in the final
+        # column. Require parallel numeric baselines and a populated final cell.
+        if has_spanning and col_count >= 4:
+            for r in range(1, row_count - 1):
+                if anchor_map[r + 1][0] != (r, 0):
+                    continue
+                stop = r + 1
+                while stop < row_count and anchor_map[stop][0] == (r, 0):
+                    stop += 1
+                if not all(
+                    anchor_map[k][-1] == (k, col_count - 1)
+                    and physical.get((k, col_count - 1))
+                    for k in range(r, stop)
+                ):
+                    continue
+                if any(
+                    anchor_map[k][c] != (r, c) or not physical.get((k, c))
+                    for k in range(r, stop)
+                    for c in range(col_count - 1)
+                ):
+                    continue
+                if any(
+                    cells_flat[r * col_count + c][3] != ys[stop]
+                    for c in range(col_count - 1)
+                ):
+                    continue
+                lines = aligned_lines(cell_buckets[r][:-1])
+                if not lines or len(lines[0].splitlines()) != stop - r:
+                    continue
+                for k in range(r, stop):
+                    for c in range(col_count - 1):
+                        anchor_map[k][c] = (k, c)
+                        cell_buckets[k][c] = physical[k, c]
+                        cells_flat[k * col_count + c] = (
+                            xs[c],
+                            ys[k],
+                            xs[c + 1],
+                            ys[k + 1],
+                        )
+
+        # Discard a thin border strip only when all its text is anchored
+        # across the following row, whose independent cells carry the values.
+        for r in range(1, row_count - 1):
+            if ys[r + 1] - ys[r] > 3.5 or ys[r + 2] - ys[r + 1] < 8:
+                continue
+            shared = [c for c in range(col_count) if anchor_map[r + 1][c] == (r, c)]
+            if (
+                not shared
+                or any(anchor_map[r][c] != (r, c) for c in range(col_count))
+                or any(cell_buckets[r][c] for c in range(col_count) if c not in shared)
+            ):
+                continue
+            if not any(cell_buckets[r + 1][c] for c in range(col_count)):
+                continue
+            for c in shared:
+                cell_buckets[r + 1][c], cell_buckets[r][c] = cell_buckets[r][c], []
+                anchor_map[r + 1][c] = (r + 1, c)
 
         rows: list[list[object]] = []
         non_empty_cell_count = 0
@@ -438,7 +533,9 @@ def extract_fast_vector_tables(
                         if len(cell_text) > max_cell_chars:
                             max_cell_chars = len(cell_text)
                     row_vals.append(cell_text)
-            rows.append(row_vals)
+            # Keep original grid dimensions for span mapping and source checks.
+            lines = aligned_lines(cell_buckets[r]) if r else None
+            rows.append(lines or row_vals)
 
         if non_empty_cell_count < 2:
             # Empty decorative grid (e.g. chart frame) -> ignore, not a text table
