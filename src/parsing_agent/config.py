@@ -263,6 +263,7 @@ class WorkflowConfig:
         default_factory=lambda: int(os.getenv("PARSING_AGENT_PAGE_REPARSE_MAX_PAGES", "4"))
     )
     dynamic_routing: bool = True
+    contact_policy: dict = field(default_factory=dict)
     routing_evidence: dict[str, dict[str, list[int]]] = field(default_factory=dict)
     routing_examples: dict = field(default_factory=dict)
     panel_row_tolerance: float = field(

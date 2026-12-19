@@ -20,7 +20,8 @@ def route_document(source, base, config):
     if not is_pdf_source(source) or not source.path.is_file():
         return Route(source.path.suffix.lower(), base, "format", {})
     try:
-        pages = get_pdf_context(source.path).page_profiles
+        context = get_pdf_context(source.path)
+        pages = context.page_profiles
     except Exception:  # noqa: BLE001 - profile failure must preserve configured fallback
         return Route("unknown", base, "profile_unavailable", {})
     n = max(1, len(pages))
@@ -56,6 +57,15 @@ def route_document(source, base, config):
     if profile == "form" and "layout-first-pdf" in allowed:
         preferred = "layout-first-pdf"
         reason = "short_ruled_compare"
+    if config.contact_policy.get("router") is not None and len(set(allowed)) == 2:
+        from parsing_agent.contact_structure import predict, route_features
+
+        vector = route_features(context, features)
+        if vector is not None:
+            gain = predict(config.contact_policy["router"], vector)
+            if abs(gain) >= 0.02:
+                preferred = "fast-pdf" if gain > 0 else "layout-first-pdf"
+                reason = "contact_gold"
     evidence = config.routing_evidence.get(profile, {})
     eligible = {
         p: (a + 1) / (a + b + 2)

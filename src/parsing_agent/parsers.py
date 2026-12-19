@@ -36,6 +36,7 @@ from parsing_agent.format_parsers import (
     XlsxParserAdapter,
     XmlParserAdapter,
 )
+from parsing_agent.contact_structure import restore_links
 from parsing_agent.interfaces import ParserAdapter
 from parsing_agent.models import DocumentSource, ParseCandidate
 from parsing_agent.pdf_context import _FITZ_LOCK, cached_pdf_context, get_pdf_context
@@ -832,7 +833,11 @@ class LayoutFirstPdfParserAdapter(ParserAdapter):
                             is_continuation=is_continuation,
                         ):
                             if config.layout_first_table_format.lower() == "markdown":
-                                table_content = _rows_to_markdown(rows)
+                                table_content = _rows_to_markdown(
+                                    restore_links(
+                                        rows, config.contact_policy.get("links")
+                                    )
+                                )
                             else:
                                 table_content = _table_to_html(table, rows)
                             if table_content:

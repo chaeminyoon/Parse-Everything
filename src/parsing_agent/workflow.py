@@ -299,6 +299,14 @@ class WorkflowRunner:
         source = self._materialize_source_text(state["source"])
         base_parser_name = self._base_parser_name_for_source(source)
         route = route_document(source, base_parser_name, self._config)
+        # The contact policy is calibrated for one table family, not the prose.
+        contact_route = None
+        contact_candidates = {}
+        if route.reason == "contact_gold":
+            contact_route = route.preferred
+            route = route_document(
+                source, base_parser_name, replace(self._config, contact_policy={})
+            )
         preferred = (
             route.preferred
             if self._parser_registry.has(route.preferred)
@@ -317,7 +325,12 @@ class WorkflowRunner:
             if candidate is not None and parser_name not in ("fast-pdf", "layout-first-pdf"):
                 break
             try:
-                parsed_candidates = self._run_parsers(source, [parser_name])
+                if contact_route and parser_name == "layout-first-pdf":
+                    parsed_candidates = self._parser_registry.get(parser_name).parse(
+                        source, replace(self._config, contact_policy={})
+                    )
+                else:
+                    parsed_candidates = self._run_parsers(source, [parser_name])
             except Exception as exc:  # noqa: BLE001 - 개별 파서 실패는 다음 파서로 폴백한다
                 parse_errors.append(
                     {"parser": parser_name, "error": f"{type(exc).__name__}: {exc}"}
@@ -327,6 +340,8 @@ class WorkflowRunner:
                 parse_errors.append({"parser": parser_name, "error": "no_candidates_produced"})
                 continue
             selected = self._select_base_candidate(source, parsed_candidates)
+            if contact_route == parser_name:
+                contact_candidates[parser_name] = selected.content
             if (
                 preferred == "layout-first-pdf"
                 and base_parser_name == "fast-pdf"
@@ -372,6 +387,26 @@ class WorkflowRunner:
         if candidate is None:
             error_summary = "; ".join(f"{item['parser']}: {item['error']}" for item in parse_errors)
             raise ValueError(f"All parsers failed for {source.path} ({error_summary})")
+        if (
+            contact_route in contact_candidates
+            and contact_route != candidate.parser_name
+        ):
+            from parsing_agent.contact_structure import patch_roles
+
+            content = patch_roles(
+                candidate.content,
+                contact_candidates[contact_route],
+                self._config.contact_policy.get("links"),
+            )
+            if content != candidate.content:
+                candidate = replace(
+                    candidate,
+                    content=content,
+                    metadata={
+                        **candidate.metadata,
+                        "contact_role_source": contact_route,
+                    },
+                )
         candidate = synchronize(candidate)
         if self._config.langsmith_tracing:
             candidate = self._externalize_candidate_content(candidate)

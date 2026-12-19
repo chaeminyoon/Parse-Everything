@@ -7,6 +7,7 @@ import sys
 from dotenv import find_dotenv, load_dotenv
 
 from parsing_agent.config import WorkflowConfig
+from parsing_agent.contact_structure import load_policy
 from parsing_agent.filetype import is_image
 from parsing_agent.ingestion import detect_media_type
 from parsing_agent.workflow import WorkflowRunner
@@ -14,6 +15,9 @@ from parsing_agent.workflow import WorkflowRunner
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Run the parsing agent workflow.")
+    parser.add_argument(
+        "--contact-policy", type=Path, help="Optional Korean contact-table model JSON"
+    )
     parser.add_argument(
         "--fixed-parser", action="store_true", help="Disable profile-based PDF routing"
     )
@@ -143,6 +147,10 @@ def main(argv: list[str] | None = None) -> int:
     _load_project_dotenv()
     parser = build_parser()
     args = parser.parse_args(argv)
+    try:
+        policy = load_policy(args.contact_policy) if args.contact_policy else {}
+    except (OSError, ValueError, RecursionError) as exc:
+        parser.error(f"Invalid contact policy {exc}")
     input_paths = [Path(p) for p in args.input_path]
     base_config = WorkflowConfig()
     has_image_input = any(is_image(detect_media_type(p), p) for p in input_paths)
@@ -154,6 +162,7 @@ def main(argv: list[str] | None = None) -> int:
     config = WorkflowConfig(
         vision_page_retry=args.vision_page_retry and not args.no_ocr,
         dynamic_routing=not args.fixed_parser and not args.parsers,
+        contact_policy=policy,
         parser_names=args.parsers or base_config.parser_names,
         ocr_enabled=ocr_enabled,
         ocr_provider=args.ocr_provider or base_config.ocr_provider,
