@@ -131,3 +131,14 @@ parsing-image-tables --models "$TABLE_MODELS" --ocr-lang eng page.png > page.jso
 python -m benchmarks.independent_images "$OLM" "$TABLE_MODELS" --offset 0
 python -m benchmarks.independent_images "$OLM" "$TABLE_MODELS" --offset 25
 ```
+
+### 오류 검토 후 재실행
+
+첫 평가의 신규 오답 중 두 건은 기존 머리글에 불필요한 괄호나 문자가 붙은 경우였다. 해당 충돌에서 원래 단어를 보존하도록 수정했다. 같은 입력의 탐지 결과와 전체 표 OCR 토큰을 캐시에서 읽고 셀 인식과 선택을 다시 실행했다. 두 구간 모두 이전 정답을 잃지 않았다. 아래 결과는 오류를 확인한 뒤 같은 자료에서 얻은 회귀 측정치다. 추가 표본의 첫 평가를 일반화 판단에 사용한다.
+
+| 구간 | 셀 | 셀과 지정 관계 | 표가 반환된 페이지 |
+|---|---:|---:|---:|
+| 개발 | 137/139 | 131/139 | 25/25 |
+| 추가 | 90/116 | 81/116 | 25/25 |
+
+두 합성 표는 각각 48/48, 35/35였다. JSON의 english는 첫 평가, after_review는 회귀 측정이다.

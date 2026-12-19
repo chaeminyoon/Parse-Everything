@@ -229,6 +229,20 @@ def choose(raw, opts, *, decimal=False):
         and len(clean) > 4
     ):
         return clean
+    # Reject stray brackets and case noise at a crop boundary. A capital
+    # inside a title-cased word is often a ruling stroke read as I.
+    if clean.isalpha() and text.strip("[]{}|") == clean:
+        return clean
+    if (
+        clean.istitle()
+        and len(clean.split()) >= 2
+        and len(text.split()) == len(clean.split())
+        and len(text) > len(clean)
+        and re.fullmatch(r"[A-Za-z ]+", text)
+        and not text.istitle()
+        and any(a == b for a, b in zip(clean.split(), text.split(), strict=True))
+    ):
+        return clean
     # Isolated letter disagreements in an otherwise intact phrase are
     # unreliable on tight crops. Retain the full-table transcription.
     if (

@@ -15,6 +15,18 @@
       "checks": 139,
       "cell": 137,
       "linked": 130
+    },
+    "after_review": {
+      "pages": 25,
+      "detected": 25,
+      "warnings": 0,
+      "checks": 139,
+      "cell": 137,
+      "linked": 131
+    },
+    "paired_changes": {
+      "cell_gain": 45,
+      "linked_gain": 43
     }
   },
   "holdout": {
@@ -33,6 +45,18 @@
       "checks": 116,
       "cell": 90,
       "linked": 80
+    },
+    "after_review": {
+      "pages": 25,
+      "detected": 25,
+      "warnings": 0,
+      "checks": 116,
+      "cell": 90,
+      "linked": 81
+    },
+    "paired_changes": {
+      "cell_gain": 8,
+      "linked_gain": 14
     }
   }
 }

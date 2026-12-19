@@ -91,3 +91,8 @@ def test_native_first(monkeypatch):
 
 def test_disputed_letter_with_intact_words():
     assert en.choose("Open File", [("Open Fite", 0.99)] * 2) == "Open File"
+
+
+def test_header_crop_noise():
+    assert en.choose("Value", [("]Value", 0.98)] * 2) == "Value"
+    assert en.choose("Order Ref", [("Order IRef", 0.98)] * 2) == "Order Ref"
