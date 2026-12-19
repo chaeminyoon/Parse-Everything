@@ -61,6 +61,8 @@ uv sync --extra dev
 uv sync --extra dev --extra mac-ocr
 ```
 
+[이미지 표 인식 설치와 사용법](docs/image-tables.md) · 로컬 Table Transformer와 선택적 OCR로 PDF 및 스캔 이미지에서 병합 셀과 좌표를 추출합니다.
+
 ### CLI 실행
 
 ```bash

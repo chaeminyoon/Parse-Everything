@@ -1,0 +1,519 @@
+"""Local Table Transformer inference. All boxes are in page coordinates."""
+
+from __future__ import annotations
+
+import argparse
+import csv
+import html
+import io
+import itertools
+import json
+import math
+import re
+import subprocess
+from functools import lru_cache
+from pathlib import Path
+from threading import Lock
+
+# Only the explicit download command accesses the network.
+MODELS = {
+    "detector": (
+        "microsoft/table-transformer-detection",
+        "2357cbe2b5a5d1c03e54f32764f06058933b65ab",
+    ),
+    "model": (
+        "microsoft/table-transformer-structure-recognition-v1.1-all",
+        "7587a7ef111d9dcbf8ac695f1376ab7014340a0c",
+    ),
+}
+_LOCK = Lock()
+
+
+def download(root):
+    from huggingface_hub import snapshot_download
+
+    for name, (repo, revision) in MODELS.items():
+        snapshot_download(
+            repo,
+            revision=revision,
+            local_dir=Path(root) / name,
+            allow_patterns=[
+                "config.json",
+                "model.safetensors",
+                "preprocessor_config.json",
+            ],
+        )
+
+
+@lru_cache(maxsize=2)
+def _load(path):
+    from transformers import DetrImageProcessor, TableTransformerForObjectDetection
+
+    network = TableTransformerForObjectDetection.from_pretrained(
+        path, local_files_only=True, use_safetensors=True, use_pretrained_backbone=False
+    ).eval()
+    return network, DetrImageProcessor.from_pretrained(path, local_files_only=True)
+
+
+def _predict(image, root, stage):
+    import torch
+
+    side = 800 if stage == "detector" else 1000
+    size = tuple(max(1, round(v * side / max(image.size))) for v in image.size)
+    with _LOCK, torch.inference_mode():
+        model, processor = _load(str(Path(root, stage).resolve()))
+        batch = processor(
+            images=image.resize(size), do_resize=False, return_tensors="pt"
+        )
+        output = model(**batch)
+        result = processor.post_process_object_detection(
+            output, threshold=0.5, target_sizes=[(image.height, image.width)]
+        )[0]
+    items = []
+    for label, score, box in zip(
+        result["labels"].tolist(),
+        result["scores"].tolist(),
+        result["boxes"].tolist(),
+        strict=True,
+    ):
+        clipped = [max(0, min(v, image.size[i % 2])) for i, v in enumerate(box)]
+        if clipped[0] < clipped[2] and clipped[1] < clipped[3]:
+            items.append((model.config.id2label[label], round(score, 5), clipped))
+    return sorted(items, key=lambda item: -item[1])
+
+
+def _overlap(a, b, axis):
+    return max(0, min(a[axis + 2], b[axis + 2]) - max(a[axis], b[axis]))
+
+
+def _tracks(items, label, axis):
+    kept = []
+    for kind, score, box in sorted(items, key=lambda t: -t[1]):
+        if kind != label:
+            continue
+        if any(
+            _overlap(box, other, axis)
+            > 0.65 * min(box[axis + 2] - box[axis], other[axis + 2] - other[axis])
+            for other in kept
+        ):
+            continue
+        kept.append(box)
+    return sorted(kept, key=lambda b: b[axis] + b[axis + 2])
+
+
+def _cuts(boxes, axis):
+    return [
+        boxes[0][axis],
+        *[(a[axis + 2] + b[axis]) / 2 for a, b in itertools.pairwise(boxes)],
+        boxes[-1][axis + 2],
+    ]
+
+
+def _members(box, tracks, axis):
+    return [
+        i
+        for i, t in enumerate(tracks)
+        if _overlap(t, box, axis) > 0.5 * (t[axis + 2] - t[axis])
+    ]
+
+
+def _rules(mask, axis, tracks):
+    import numpy as np
+
+    density = mask.mean(axis=axis)
+    pixels = np.flatnonzero(density > 0.55)
+    groups = np.split(pixels, np.where(np.diff(pixels) > 2)[0] + 1)
+    cuts = [int(g[density[g].argmax()]) for g in groups if g.size]
+    if len(cuts) < 3 or not tracks:
+        return None
+    # Some tables have interior rules but no outside border.
+    start, end = tracks[0][axis], tracks[-1][axis + 2]
+    if cuts[0] - start > max(8, (end - start) * 0.035):
+        cuts.insert(0, max(0, int(start)))
+    if end - cuts[-1] > max(8, (end - start) * 0.035):
+        cuts.append(min(len(density), math.ceil(end)))
+    if abs(len(cuts) - 1 - len(tracks)) > max(1, len(tracks) * 0.2):
+        return None
+    if min(np.diff(cuts)) < 6 or cuts[-1] - cuts[0] < 0.80 * (end - start):
+        return None
+    return cuts
+
+
+def _components(mask, xs, ys, items):
+    """Rectangular components across visibly absent internal rules only."""
+
+    spans = [b for k, _, b in items if k == "table spanning cell"]
+
+    def missing(view, x, y):
+        # A header glyph can cross a putative rule. Require model support
+        # for partial breaks and always respect a continuous printed line.
+        supported = any(b[0] < x < b[2] and b[1] < y < b[3] for b in spans)
+        return view.size > 0 and view.mean(axis=0).max() < (0.9 if supported else 0.4)
+
+    neighbors = {}
+    for r, (top, bottom) in enumerate(itertools.pairwise(ys)):
+        for c, (left, right) in enumerate(itertools.pairwise(xs)):
+            key = (r, c)
+            neighbors.setdefault(key, set())
+            if c and missing(
+                mask[top + 2 : bottom - 2, left - 1 : left + 2],
+                left,
+                (top + bottom) / 2,
+            ):
+                neighbors[key].add((r, c - 1))
+                neighbors[r, c - 1].add(key)
+            if r and missing(
+                mask[top - 1 : top + 2, left + 2 : right - 2].T, (left + right) / 2, top
+            ):
+                neighbors[key].add((r - 1, c))
+                neighbors[r - 1, c].add(key)
+    while neighbors:
+        key = next(iter(neighbors))
+        component = set()
+        queue = [key]
+        while queue:
+            point = queue.pop()
+            if point in neighbors:
+                component.add(point)
+                queue.extend(neighbors.pop(point))
+        if len(component) < 2:
+            continue
+        rr, cc = zip(*component, strict=True)
+        if (max(rr) - min(rr) + 1) * (max(cc) - min(cc) + 1) == len(component):
+            yield (
+                "pixel span",
+                1.0,
+                [xs[min(cc)], ys[min(rr)], xs[max(cc) + 1], ys[max(rr) + 1]],
+            )
+
+
+def refine(image, items):
+    import numpy as np
+
+    mask = np.asarray(image.convert("L")) < 180
+    xs = _rules(mask, 0, _tracks(items, "table column", 0))
+    ys = _rules(mask, 1, _tracks(items, "table row", 1))
+    result = list(items)
+    if xs:
+        result = [i for i in result if i[0] != "table column"]
+        result.extend(
+            ("table column", 1.0, [a, 0, b, image.height])
+            for a, b in itertools.pairwise(xs)
+        )
+    if ys:
+        result = [i for i in result if i[0] != "table row"]
+        result.extend(
+            ("table row", 1.0, [0, a, image.width, b])
+            for a, b in itertools.pairwise(ys)
+        )
+    if xs and ys:
+        result = [
+            i
+            for i in result
+            if i[0]
+            not in ("table spanning cell", "table projected row header", "pixel span")
+        ]
+        result.extend(_components(mask, xs, ys, items))
+    return result, {"rows": bool(ys), "columns": bool(xs)}
+
+
+def grid(items, words=()):
+    """Resolve spanning cells once. A token can belong to only one logical cell."""
+    rows = _tracks(items, "table row", 1)
+    cols = _tracks(items, "table column", 0)
+    if len(rows) < 2 or len(cols) < 2 or len(rows) * len(cols) > 5000:
+        return None
+    xs, ys = _cuts(cols, 0), _cuts(rows, 1)
+    if any(a >= b for cuts in (xs, ys) for a, b in itertools.pairwise(cuts)):
+        return None
+    owners = {}
+    spans = {}
+    headers = set()
+    for kind, score, box in sorted(items, key=lambda t: -t[1]):
+        if kind == "table column header":
+            headers.update(_members(box, rows, 1))
+        if kind not in (
+            "table spanning cell",
+            "table projected row header",
+            "pixel span",
+        ):
+            continue
+        rr = _members(box, rows, 1)
+        cc = _members(box, cols, 0)
+        if len(rr) * len(cc) < 2:
+            continue
+        keys = [(r, c) for r in rr for c in cc]
+        if any(k in owners for k in keys):
+            continue
+        if len(keys) != (rr[-1] - rr[0] + 1) * (cc[-1] - cc[0] + 1):
+            continue
+        for key in keys:
+            owners[key] = keys[0]
+        spans[keys[0]] = (len(rr), len(cc), "rules" if kind == "pixel span" else score)
+    cells = {}
+    for r in range(len(rows)):
+        for c in range(len(cols)):
+            key = (r, c)
+            if owners.get(key, key) != key:
+                continue
+            h, w, confidence = spans.get(key, (1, 1, None))
+            cells[key] = {
+                "row": r,
+                "column": c,
+                "rowspan": h,
+                "colspan": w,
+                "header": r in headers,
+                "bbox": [xs[c], ys[r], xs[c + w], ys[r + h]],
+                "text": "",
+            }
+            if confidence is not None:
+                if confidence == "rules":
+                    cells[key]["span_source"] = "pixel_rules"
+                else:
+                    cells[key]["span_score"] = confidence
+    from bisect import bisect_right
+
+    for x, y, token in words:
+        key = (bisect_right(ys, y) - 1, bisect_right(xs, x) - 1)
+        cell = cells.get(owners.get(key, key))
+        if cell:
+            cell["text"] = (cell["text"] + " " + token).strip()
+    return {"rows": len(rows), "columns": len(cols), "cells": list(cells.values())}
+
+
+def _join_unit_header(table):
+    """Repair an isolated parenthesized unit split off from a completely empty column."""
+    if (
+        table["rows"] < 4
+        or table["columns"] < 3
+        or any(c["rowspan"] != 1 or c["colspan"] != 1 for c in table["cells"])
+    ):
+        return
+    n = table["columns"]
+    for i in range(1, n):
+        left = table["cells"][i - 1 :: n]
+        right = table["cells"][i::n]
+        if (
+            not re.fullmatch(r"\([a-zA-Z%°/]{1,6}\)", right[0]["text"])
+            or not left[0]["text"]
+        ):
+            continue
+        if any(c["text"] for c in left[1:]) or not all(c["text"] for c in right[1:]):
+            continue
+        for a, b in zip(left, right, strict=True):
+            b["bbox"][0] = a["bbox"][0]
+            b["text"] = (a["text"] + " " + b["text"]).strip()
+        table["cells"] = [c for c in table["cells"] if c["column"] != i - 1]
+        for c in table["cells"]:
+            if c["column"] >= i:
+                c["column"] -= 1
+        table["columns"] -= 1
+        table["joined_unit_header"] = True
+        return
+
+
+def as_html(table):
+    parts = ["<table>"]
+    for r in range(table["rows"]):
+        parts.append("<tr>")
+        for cell in table["cells"]:
+            if cell["row"] != r:
+                continue
+            tag = "th" if cell["header"] else "td"
+            attrs = "".join(
+                f' {k}="{cell[k]}"' for k in ("rowspan", "colspan") if cell[k] > 1
+            )
+            parts.append(f"<{tag}{attrs}>{html.escape(cell['text'])}</{tag}>")
+        parts.append("</tr>")
+    return "".join(parts) + "</table>"
+
+
+def _ocr(image, lang):
+    import numpy as np
+    from PIL import Image
+
+    # Remove long ruling strokes on an OCR-only copy, preserving the original model input.
+    pixels = np.array(image.convert("L"))
+    for plane in (pixels, pixels.T):
+        for i in np.flatnonzero((plane < 190).mean(axis=1) > 0.5):
+            plane[max(0, i - 2) : i + 3] = 255
+    image = Image.fromarray(pixels)
+    buf = io.BytesIO()
+    image.save(buf, "PNG")
+    output = subprocess.run(
+        [
+            "tesseract",
+            "stdin",
+            "stdout",
+            "-l",
+            lang,
+            "--psm",
+            "6",
+            "-c",
+            "tessedit_create_tsv=1",
+        ],
+        input=buf.getvalue(),
+        capture_output=True,
+        check=True,
+        timeout=60,
+    )
+    words = []
+    for row in csv.DictReader(
+        io.StringIO(output.stdout.decode()), delimiter="\t", quoting=csv.QUOTE_NONE
+    ):
+        if (row["text"] or "").strip():
+            words.append(
+                (
+                    int(row["left"]) + int(row["width"]) / 2,
+                    int(row["top"]) + int(row["height"]) / 2,
+                    row["text"],
+                )
+            )
+    return words
+
+
+def _regions(image, root, cropped):
+    if cropped:
+        return [("table", None, [0, 0, *image.size])]
+    result = []
+    for kind, score, box in _predict(image, root, "detector"):
+        if score < 0.8:
+            continue
+        area = (box[2] - box[0]) * (box[3] - box[1])
+        if any(
+            _overlap(box, b, 0) * _overlap(box, b, 1) > 0.7 * area for _, _, b in result
+        ):
+            continue
+        result.append((kind, score, box))
+    return sorted(result, key=lambda t: (t[2][1], t[2][0]))
+
+
+def analyze(path, root, *, max_pages=5, max_tables=10, cropped=False, ocr_lang=None):
+    """Detect in rendered pixels, then assign PDF words or optional local OCR tokens."""
+    import fitz
+    from PIL import Image
+
+    if max_pages < 1 or max_tables < 1:
+        raise ValueError("Positive page and table limits required")
+    report = {"models": MODELS, "tables": [], "warnings": [], "review_required": True}
+    with fitz.open(path) as doc:
+        report["page_count"] = len(doc)
+        if len(doc) > max_pages:
+            report["warnings"].append("page_limit")
+        attempted = 0
+        for index in range(min(max_pages, len(doc))):
+            page = doc[index]
+            rect = page.rect
+            scale = min(3, 2200 / max(rect.width, rect.height))
+            pix = page.get_pixmap(
+                matrix=fitz.Matrix(scale, scale), colorspace=fitz.csRGB, alpha=False
+            )
+            image = Image.frombytes("RGB", (pix.width, pix.height), pix.samples)
+            sx, sy = pix.width / rect.width, pix.height / rect.height
+            native = [
+                (fitz.Rect(w[:4]) * page.rotation_matrix, w[4])
+                for w in page.get_text("words", sort=True)
+            ]
+            for kind, score, box in _regions(image, root, cropped):
+                if attempted >= max_tables:
+                    report["warnings"].append("table_limit")
+                    return report
+                attempted += 1
+                if kind != "table":
+                    report["warnings"].append(
+                        f"page {index + 1}: rotated table needs review"
+                    )
+                    continue
+                pad = round(max(image.size) * 0.01)
+                x, y = max(0, int(box[0]) - pad), max(0, int(box[1]) - pad)
+                crop = image.crop(
+                    (
+                        x,
+                        y,
+                        min(image.width, math.ceil(box[2]) + pad),
+                        min(image.height, math.ceil(box[3]) + pad),
+                    )
+                )
+                predictions = _predict(crop, root, "model")
+                words = []
+                for b, token in native:
+                    u, v = (b.x0 + b.x1) * sx / 2 - x, (b.y0 + b.y1) * sy / 2 - y
+                    if 0 <= u < crop.width and 0 <= v < crop.height:
+                        words.append((u, v, token))
+                origin = "pdf" if words else "none"
+                if not words and ocr_lang:
+                    try:
+                        words = _ocr(crop, ocr_lang)
+                        origin = "tesseract"
+                    except (
+                        OSError,
+                        subprocess.SubprocessError,
+                        KeyError,
+                        ValueError,
+                        csv.Error,
+                    ):
+                        report["warnings"].append(f"page {index + 1}: OCR unavailable")
+                raw_shape = [
+                    len(_tracks(predictions, "table row", 1)),
+                    len(_tracks(predictions, "table column", 0)),
+                ]
+                refined, rules = refine(crop, predictions)
+                table = grid(refined, words)
+                if table is None:
+                    report["warnings"].append(
+                        f"page {index + 1}: insufficient structure"
+                    )
+                    continue
+                if not rules["columns"]:
+                    _join_unit_header(table)
+                for cell in table["cells"]:
+                    cell["bbox"] = [
+                        round((value + (x, y)[i % 2]) / (sx, sy)[i % 2], 2)
+                        for i, value in enumerate(cell["bbox"])
+                    ]
+                table.update(
+                    model_shape=raw_shape,
+                    pixel_rules=rules,
+                    page=index + 1,
+                    bbox=[round(v / (sx, sy)[i % 2], 2) for i, v in enumerate(box)],
+                    detection_score=score,
+                    text_source=origin,
+                    page_size=[rect.width, rect.height],
+                )
+                report["tables"].append(table)
+    return report
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("input", nargs="?", type=Path)
+    parser.add_argument("--models", type=Path, required=True)
+    parser.add_argument("--download", action="store_true")
+    parser.add_argument("--cropped", action="store_true")
+    parser.add_argument("--ocr-lang")
+    parser.add_argument("--max-pages", type=int, default=5)
+    parser.add_argument("--max-tables", type=int, default=10)
+    parser.add_argument("--html", action="store_true")
+    args = parser.parse_args()
+    if args.download:
+        download(args.models)
+    if args.input:
+        report = analyze(
+            args.input,
+            args.models,
+            cropped=args.cropped,
+            ocr_lang=args.ocr_lang,
+            max_pages=args.max_pages,
+            max_tables=args.max_tables,
+        )
+        print(
+            "\n".join(as_html(t) for t in report["tables"])
+            if args.html
+            else json.dumps(report, ensure_ascii=False, indent=2)
+        )
+    elif not args.download:
+        parser.error("Supply an input or --download")
+
+
+if __name__ == "__main__":
+    main()

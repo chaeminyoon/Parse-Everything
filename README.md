@@ -61,6 +61,8 @@ uv sync --extra dev
 uv sync --extra dev --extra mac-ocr
 ```
 
+[Local image table recognition](docs/image-tables.md) · Optional Table Transformer models recover rows, columns and spans from PDFs and scans. The setup guide is in Korean.
+
 ### Run from CLI
 
 ```bash

@@ -115,7 +115,7 @@ class WorkflowRunner:
         resolved_input = Path(input_path)
         resolved_output_dir = Path(output_dir)
         effective_run_id = run_id or uuid4().hex
-        if self._config.result_cache_enabled:
+        if self._config.result_cache_enabled and not self._config.image_table_models:
             cached = lookup_cached_result(
                 resolved_input,
                 self._config,
@@ -181,6 +181,43 @@ class WorkflowRunner:
         result.report["revision"] = result.best_candidate.revision.report()
         ir_path: Path | None = None
         ir_dict: dict[str, object] | None = None
+        # Local weights and OCR installations can change independently of the source.
+        # Keep image hypotheses separate from the selected, scored candidate.
+        image_path = None
+        visual = None
+        if self._config.image_table_models and (
+            is_pdf_source(source) or is_image_source(source)
+        ):
+            from parsing_agent.image_tables import analyze
+
+            try:
+                visual = analyze(
+                    source.path,
+                    self._config.image_table_models,
+                    max_pages=self._config.image_table_max_pages,
+                    max_tables=self._config.image_table_max_tables,
+                    ocr_lang=self._config.image_table_ocr_lang,
+                )
+            except Exception as exc:  # Preserve the primary parse.
+                result.report["image_tables"] = {
+                    "status": "error",
+                    "error_type": type(exc).__name__,
+                    "review_required": True,
+                }
+            else:
+                resolved_output_dir.mkdir(parents=True, exist_ok=True)
+                image_path = (
+                    resolved_output_dir / f"{source.path.stem}.image-tables.json"
+                )
+                image_path.write_text(
+                    json.dumps(visual, ensure_ascii=False, indent=2), encoding="utf-8"
+                )
+                result.report["image_tables"] = {
+                    "status": "completed",
+                    "count": len(visual["tables"]),
+                    "warnings": visual["warnings"],
+                    "review_required": True,
+                }
         if self._config.emit_document_ir:
             doc_ir = build_document_ir(
                 materialized_source,
@@ -188,6 +225,8 @@ class WorkflowRunner:
                 figures=extracted_figures,
             )
             ir_dict = doc_ir.to_dict()
+            if visual is not None:
+                ir_dict["image_tables"] = visual
             resolved_output_dir.mkdir(parents=True, exist_ok=True)
             ir_path = resolved_output_dir / f"{source.path.stem}.ir.json"
             ir_path.write_text(
@@ -210,11 +249,13 @@ class WorkflowRunner:
         result.report["monitoring"]["cache_hit"] = False
         written_artifacts = write_workflow_artifacts(result, output_dir)
         artifacts = self._finalize_artifacts(written_artifacts, expected_artifacts)
+        if image_path is not None:
+            artifacts["image_tables"] = image_path
         if ir_path is not None and ir_path.exists():
             artifacts["document_ir"] = ir_path
         artifacts.update({name: Path(path) for name, path in result.source.ocr_artifacts.items()})
         result.artifacts = {name: str(path) for name, path in artifacts.items()}
-        if self._config.result_cache_enabled:
+        if self._config.result_cache_enabled and not self._config.image_table_models:
             store_cached_result(
                 resolved_input,
                 self._config,

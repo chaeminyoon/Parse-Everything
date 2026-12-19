@@ -247,6 +247,14 @@ class WorkflowConfig:
     langsmith_hide_outputs: bool = field(
         default_factory=lambda: _env_flag("PARSING_AGENT_LANGSMITH_HIDE_OUTPUTS", True)
     )
+    image_table_models: str | None = field(
+        default_factory=lambda: os.getenv("PARSING_AGENT_IMAGE_TABLE_MODELS") or None
+    )
+    image_table_max_pages: int = 5
+    image_table_max_tables: int = 10
+    image_table_ocr_lang: str | None = field(
+        default_factory=lambda: os.getenv("PARSING_AGENT_IMAGE_TABLE_OCR_LANG") or None
+    )
     emit_document_ir: bool = field(
         default_factory=lambda: _env_flag("PARSING_AGENT_EMIT_DOCUMENT_IR", True)
     )
