@@ -98,3 +98,36 @@ OMP_NUM_THREADS=1 OMP_THREAD_LIMIT=1 python -m benchmarks.korean_images /tmp/per
 삼성전자 25쪽 기말의 현금 및 현금성자산 행에서 목록 기호 인식 오류로 두 기간의 연결이 실패했다. 개발 중 확인한 소규모 표본이다. 행·열 수가 같아도 병합 범위나 모든 셀의 내용까지 맞는다는 뜻은 아니다. 실물 스캔의 노이즈, 다른 양식, 전체 워크플로의 품질은 별도 검증이 필요하다. 영어 합성 표 재실행은 48/48 및 34/35였다.
 
 [공개 PDF 1,000쪽 비교와 이미지 표 25쪽 별도 평가](../benchmarks/results/independent.md)
+
+## 영어 셀 OCR과 작은 표 재탐색
+
+```sh
+python -m pip install -e '.[image-tables,cell-ocr]'
+parsing-image-tables --models "$TABLE_MODELS" --download --download-english
+parsing-image-tables --models "$TABLE_MODELS" --ocr-lang eng page.png > page.json
+```
+
+[영어 PP-OCRv5 ONNX 파일](https://huggingface.co/monkt/paddleocr-onnx/tree/7b02d0a30a07ba2b92ad1ff5a8941ae2c633de65/languages/english)을 별도로 받는다. Tesseract 영어 데이터도 설치한다. 영어 가중치가 있고 언어가 eng이며 페이지에 PDF 단어가 없을 때만 추가 처리를 적용한다. 기본 모델 디렉터리와 영어 모델 디렉터리를 분리하면 같은 입력을 비교할 수 있다.
+
+- 전체 화면에서 후보가 없으면 겹치는 네 영역에서 다시 찾는다. 약한 후보도 구조를 구성할 수 있으면 검토 대상으로 남긴다. 오탐이 늘 수 있다.
+- 회전 감지 결과는 시계 방향으로 90도 보정하고 셀 좌표를 원래 페이지로 환산한다. 반대 방향 회전이나 기울기는 검증하지 않았다.
+- 음영 머리글 아래 일정한 격자는 선으로 복원한다. 모든 열에 두 줄이 정렬된 경우에만 큰 행을 나눈다.
+- 셀별 후보와 전체 표 토큰을 대조하고 어두운 머리글은 반전 후 다시 읽는다. 숫자, 단위와 식별자 보정은 추정이며 원래 문자열과 후보는 셀의 ocr 필드에 기록한다. 값이 바뀐 금액과 식별자는 확인이 필요하다.
+
+### 같은 입력의 전후 비교
+
+[공개 문서 목록과 채점 기준](../benchmarks/results/independent.md)의 tables 그룹에서 앞 25쪽을 개발에 쓰고 다음 25쪽은 모델과 선택 규칙을 정한 후 처음 채점했다. 영어 OCR을 사용한 다국어 표본이다. PDF의 단어는 입력하지 않았다. [결과 JSON](../benchmarks/results/english_cells.json)
+
+| 구간 | 표가 반환된 페이지 | 셀 전체 일치 | 셀과 지정 관계 일치 |
+|---|---:|---:|---:|
+| 개발 25쪽, 기존 | 22/25 | 92/139 | 88/139 |
+| 개발 25쪽, 개선 | 25/25 | 137/139 | 130/139 |
+| 추가 25쪽, 기존 | 24/25 | 82/116 | 67/116 |
+| 추가 25쪽, 개선 | 25/25 | 90/116 | 80/116 |
+
+추가 표본의 출력도 이후 진단에 사용했다. 단위 헤더 분할 방지와 한 글자 충돌 시 기존 구문 보존을 추가한 뒤 저장한 OCR 후보로 50쪽을 재확인했으며 위 집계는 같았다. 다음 블라인드 시험은 새 구간이 필요하다. 합성 영어 표는 48/48과 35/35였다. 실제 표에는 여러 줄 문장, 체크박스, 첨자, 구두점과 행 병합 오류가 남는다. 표 없는 페이지의 오탐률은 이 결과에서 알 수 없다.
+
+```sh
+python -m benchmarks.independent_images "$OLM" "$TABLE_MODELS" --offset 0
+python -m benchmarks.independent_images "$OLM" "$TABLE_MODELS" --offset 25
+```

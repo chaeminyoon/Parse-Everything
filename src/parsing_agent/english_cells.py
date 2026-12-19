@@ -1,0 +1,422 @@
+"""Optional image-only English recognition and secondary table proposals."""
+
+import re
+import subprocess
+from itertools import pairwise
+
+from parsing_agent.cell_ocr import REPO, REVISION, _read, _session
+
+
+def _runs(mask):
+    import numpy as np
+
+    indices = np.flatnonzero(mask)
+    return [
+        (int(g[0]), int(g[-1]))
+        for g in np.split(indices, np.where(np.diff(indices) > 3)[0] + 1)
+        if g.size
+    ]
+
+
+def ruled_forms(image):
+    """Locate regular, closed rows under a shaded header on scanned forms."""
+    import numpy as np
+
+    ink = np.asarray(image.convert("L")) < 165
+    bands = _runs(ink.mean(1) > 0.41)
+    for i, (top, end) in enumerate(bands):
+        if end - top < 12:
+            continue
+        edges = [end]
+        for a, b in bands[i + 1 :]:
+            if b - a > 6 or a - edges[-1] < 12:
+                break
+            if len(edges) > 1 and abs((a + b) // 2 - edges[-1] - (edges[1] - end)) > 4:
+                break
+            edges.append((a + b) // 2)
+        if len(edges) < 4:
+            continue
+        height = edges[1] - end
+        if end - top < height * 0.7:
+            continue
+        edges.insert(0, max(top, end - height))
+        xs = [
+            (a + b) // 2
+            for a, b in _runs(ink[end + 2 : edges[-1]].mean(0) > 0.70)
+            if b - a <= 6
+        ]
+        if len(xs) < 3 or xs[-1] - xs[0] < image.width * 0.4 or min(np.diff(xs)) < 14:
+            continue
+        if any(
+            ink[y - 2 : y + 3, xs[0] : xs[-1]].mean(1).max() < 0.7 for y in edges[1:]
+        ):
+            continue
+        yield [xs[0], edges[0], xs[-1], edges[-1]], (xs, edges)
+
+
+def form_grid(axes, x, y):
+    xs, ys = axes
+    items = [
+        ("table column", 1, [a - x, ys[0] - y, b - x, ys[-1] - y])
+        for a, b in pairwise(xs)
+    ]
+    items.extend(
+        ("table row", 1, [xs[0] - x, a - y, xs[-1] - x, b - y]) for a, b in pairwise(ys)
+    )
+    items.append(
+        ("table column header", 1, [xs[0] - x, ys[0] - y, xs[-1] - x, ys[1] - y])
+    )
+    return items
+
+
+def regions(image, root, predict):
+    from parsing_agent.image_tables import _overlap
+
+    found = []
+
+    def add(kind, confidence, box, axes=None):
+        area = (box[2] - box[0]) * (box[3] - box[1])
+        for _, _, b, _ in found:
+            if _overlap(box, b, 0) * _overlap(box, b, 1) > 0.6 * min(
+                area, (b[2] - b[0]) * (b[3] - b[1])
+            ):
+                return
+        found.append((kind, confidence, box, axes))
+
+    for box, axes in ruled_forms(image):
+        add("table", None, box, axes)
+    for k, s, b in predict(image, root, "detector"):
+        if s >= 0.8 or (s >= 0.53 and not found and k == "table"):
+            add(k, s, b)
+    if not found:
+        w, h = image.size
+        for x in (0, int(0.43 * w)):
+            for y in (0, int(0.43 * h)):
+                tile = image.crop(
+                    (x, y, min(w, x + round(0.57 * w)), min(h, y + round(0.57 * h)))
+                )
+                for k, s, b in predict(tile, root, "detector"):
+                    if (
+                        k == "table"
+                        and s >= 0.6
+                        and b[0] > 2
+                        and b[1] > 2
+                        and b[2] < tile.width - 2
+                        and b[3] < tile.height - 2
+                    ):
+                        add(
+                            k,
+                            s,
+                            [
+                                a + offset
+                                for a, offset in zip(b, [x, y] * 2, strict=True)
+                            ],
+                        )
+    return sorted(found, key=lambda t: (t[2][1], t[2][0]))
+
+
+def _ink(z):
+    import numpy as np
+
+    if min(z.shape) < 4:
+        return None
+    z = z.copy()
+    bg = float(np.median(z))
+    if bg < 175 and z.max() > bg + 45:
+        z = np.clip(
+            (float(z.max()) - z.astype(float)) * 255 / (float(z.max()) - bg), 0, 255
+        ).astype("uint8")
+        z[:, (z < 170).mean(0) > 0.88] = 255
+        z[(z < 170).mean(1) > 0.88, :] = 255
+    z[z.mean(1) < 86, :] = 255
+    z[:, z.mean(0) < 86] = 255
+    yy, xx = np.where(z < min(185, float(np.median(z)) - 45))
+    if len(xx) < 6 or np.ptp(yy) < 3:
+        return None
+    return z[yy.min() : yy.max() + 1, xx.min() : xx.max() + 1]
+
+
+def marker(z):
+    """An isolated narrow hollow lozenge after a text label."""
+    import numpy as np
+
+    ink = z < 140
+    runs = _runs(ink.any(0))
+    if len(runs) < 2:
+        return False
+    left, right = runs[-1]
+    part = ink[:, left : right + 1]
+    part = part[part.any(1)]
+    h, w = part.shape
+    if h < 12 or not 0.42 < w / h < 0.78 or left - runs[-2][1] < h * 0.25:
+        return False
+    width = w - part.argmax(1) - part[:, ::-1].argmax(1)
+    mid = width[h // 3 : 2 * h // 3]
+    return bool(
+        mid.mean() > 0.74 * w
+        and width[:2].mean() < 0.51 * w
+        and width[-2:].mean() < 0.51 * w
+        and not part[h // 2, w // 2]
+        and np.mean(np.diff(width[: h // 2]) >= 0) > 0.75
+        and np.mean(np.diff(width[h // 2 :]) <= 0) > 0.75
+    )
+
+
+def choose(raw, opts, *, decimal=False):
+    text, conf = max(opts, key=lambda p: p[1])
+    clean = raw.strip().strip("|").strip()
+    if re.fullmatch(r"[—−–]\d+(?:\.\d+)?", clean):
+        clean = "-" + clean[1:]
+    if not text or conf < 0.70 or clean == text:
+        return clean
+    if (
+        clean.isalpha()
+        and re.fullmatch(r"[0-9]+[A-Za-z]{2,}", text)
+        and conf > 0.94
+        and len(opts) == 2
+        and opts[0][0].casefold() == opts[1][0].casefold()
+    ):
+        return text
+    if re.fullmatch(r"[+-]?\d+(?:[.,]\d+)*", clean):
+        if (
+            len(opts) == 2
+            and opts[0][0] == opts[1][0]
+            and min(p for _, p in opts) > 0.90
+        ):
+            if (
+                decimal
+                and clean.isdigit()
+                and re.fullmatch(r"\d+\.\d+", text)
+                and text.replace(".", "") == clean
+            ):
+                return text
+            if (
+                decimal
+                and text.startswith("+")
+                and len(text) == len(clean)
+                and text[1:] == clean[1:]
+                and clean.startswith("4")
+                and "." in text
+            ):
+                return text
+            if (
+                clean.isdigit()
+                and len(text) >= len(clean) >= 8
+                and len(text) - len(clean) <= 1
+                and re.fullmatch(r"[A-Z0-9]+", text)
+                and len(re.findall("[A-Z]", text)) >= 2
+            ):
+                return text
+        if (
+            len(opts) == 2
+            and opts[0][0] == opts[1][0]
+            and min(p for _, p in opts) > 0.95
+            and text.endswith(clean)
+            and text[: -len(clean)].isdigit()
+            and "." in clean
+        ):
+            return text
+        return clean
+    if (
+        clean.isalpha()
+        and text.endswith(clean)
+        and text[: -len(clean)].strip().isdigit()
+    ):
+        return clean
+    if (
+        clean.count("(") == clean.count(")")
+        and text.count("(") != text.count(")")
+        and len(clean) > 4
+    ):
+        return clean
+    # Isolated letter disagreements in an otherwise intact phrase are
+    # unreliable on tight crops. Retain the full-table transcription.
+    if (
+        len(clean) == len(text)
+        and re.fullmatch(r"[A-Za-z]+(?: [A-Za-z]+)+", clean)
+        and re.fullmatch(r"[A-Za-z]+(?: [A-Za-z]+)+", text)
+        and sum(a != b for a, b in zip(clean, text, strict=True)) == 1
+    ):
+        return clean
+    if len(clean) == 1 and clean.casefold() == text.casefold():
+        return clean
+    if (
+        not clean
+        or clean in {"_", "="}
+        or conf >= 0.97
+        or (len(opts) > 1 and opts[0][0] == opts[1][0] and conf >= 0.88)
+    ):
+        return text
+    return clean
+
+
+def light_text(z):
+    import numpy as np
+    from PIL import Image, ImageOps
+
+    from parsing_agent.image_tables import _ocr
+
+    bg = float(np.median(z))
+    if bg >= 175 or z.max() < bg + 45:
+        return ""
+    ink = z > bg + (float(z.max()) - bg) * 0.45
+    ink[:, ink.mean(0) > 0.78] = False
+    ink[ink.mean(1) > 0.78, :] = False
+    _, xx = np.where(ink)
+    if len(xx) < 20:
+        return ""
+    img = ImageOps.expand(
+        Image.fromarray((~ink).astype("uint8") * 255), border=10, fill=255
+    )
+    words = _ocr(img.resize((img.width * 2, img.height * 2)), "eng")
+    return " ".join(t for _, _, t in words if any(c.isalnum() for c in t))
+
+
+def enrich(table, crop, folder):
+    import numpy as np
+
+    model, dictionary = _session(folder)
+    pixels = np.asarray(crop.convert("L"))
+    from collections import Counter
+
+    decimals = Counter(
+        c["column"] for c in table["cells"] if re.fullmatch(r"[+-]?\d+\.\d+", c["text"])
+    )
+    pending = []
+    budget = 10
+    for cell in table["cells"]:
+        x, y, r, b = map(round, cell["bbox"])
+        z = _ink(pixels[max(0, y + 2) : b - 2, max(0, x + 2) : r - 2])
+        if z is None:
+            continue
+        raw = cell["text"]
+        opts = [_read(z, model, dictionary, 3)]
+        if opts[0][0] != raw:
+            opts.append(_read(z, model, dictionary, 6))
+        choice = choose(raw, opts, decimal=decimals[cell["column"]] >= 2)
+        if cell.get("split_from_baselines") and raw:
+            choice = raw
+        if re.search(r"\d\. +\d+([a-zA-Z]+)\b", choice):
+            choice = re.sub(r"(?<=\d\.) +(?=\d+[a-zA-Z]+\b)", "", choice)
+        if re.search(r"[a-zA-Z]{2,} [0O>o]$", raw) and marker(z):
+            choice = raw[:-1] + "◊"
+        alt = ""
+        if (
+            budget
+            and cell["row"] < 3
+            and not raw
+            and min(b - y, r - x) > 6
+            and np.median(pixels[y + 1 : b - 1, x + 1 : r - 1]) < 175
+        ):
+            budget -= 1
+            try:
+                alt = light_text(pixels[y + 1 : b - 1, x + 1 : r - 1])
+            except (OSError, subprocess.SubprocessError):
+                pass
+            if alt and (
+                not choice
+                or len(alt) > 10
+                or (alt.isalpha() and len(alt) >= len(choice))
+            ):
+                choice = alt
+        pending.append((cell, choice, opts, alt))
+    for cell, text, opts, alt in pending:
+        cell["ocr"] = {
+            "original": cell["text"],
+            "alternatives": opts,
+            "selection": "original"
+            if text == cell["text"]
+            else "recognizer"
+            if text in [t for t, _ in opts]
+            else "normalized",
+        }
+        if alt:
+            cell["ocr"]["inverted_tesseract"] = alt
+            if text == alt:
+                cell["ocr"]["selection"] = "inverted_tesseract"
+        cell["text"] = text
+    table["cell_recognizer"] = {
+        "repo": REPO,
+        "revision": REVISION,
+        "language": "english",
+    }
+
+
+def split_double_rows(table, words):
+    """Split an unusually tall row only on aligned baselines in every column."""
+    from statistics import median
+
+    n = table["columns"]
+    if (
+        not 2 <= n <= 5
+        or table["rows"] < 8
+        or any(c["rowspan"] != 1 for c in table["cells"])
+    ):
+        return
+    cells = table["cells"]
+    step = median(c["bbox"][3] - c["bbox"][1] for c in cells)
+    total = 0
+    groups = [[] for _ in range(table["rows"])]
+    for c in cells:
+        groups[c["row"]].append(c)
+    result = []
+    for row in range(table["rows"]):
+        group = groups[row]
+        _, top, _, bottom = group[0]["bbox"]
+        chunks = [group]
+        if (
+            len(group) == n
+            and 1.28 * step < bottom - top < 2.4 * step
+            and not group[0]["header"]
+        ):
+            mid = (top + bottom) / 2
+            chunks = [[], []]
+            for c in group:
+                x, _, r, _ = c["bbox"]
+                for k, (y, b) in enumerate(((top, mid), (mid, bottom))):
+                    tokens = [
+                        (u, v, t) for u, v, t in words if x <= u < r and y <= v < b
+                    ]
+                    if not tokens or any(
+                        abs(v - (y + b) / 2) > 0.36 * step for _, v, _ in tokens
+                    ):
+                        continue
+                    chunks[k].append(
+                        {
+                            **c,
+                            "split_from_baselines": True,
+                            "bbox": [x, y, r, b],
+                            "text": " ".join(t for _, _, t in sorted(tokens)),
+                        }
+                    )
+            if not all(len(part) == n for part in chunks):
+                chunks = [group]
+        for chunk in chunks:
+            for c in chunk:
+                c["row"] = total
+            total += 1
+            result.extend(chunk)
+    table["cells"] = result
+    table["rows"] = total
+
+
+def reject_false_spans(items, words):
+    """Ignore tall predicted merges when separate populated rows contradict them."""
+    from parsing_agent.image_tables import _members, _tracks
+
+    rows = _tracks(items, "table row", 1)
+    valid = []
+    for kind, s, b in items:
+        if kind == "table spanning cell" and len(_members(b, rows, 1)) >= 4:
+            lines = {
+                i
+                for i, r in enumerate(rows)
+                if any(
+                    b[0] <= x < b[2] and max(b[1], r[1]) <= y < min(b[3], r[3])
+                    for x, y, _ in words
+                )
+            }
+            if len(lines) >= 4:
+                continue
+        valid.append((kind, s, b))
+    return valid

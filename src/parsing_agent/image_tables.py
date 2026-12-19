@@ -440,26 +440,52 @@ def analyze(path, root, *, max_pages=5, max_tables=10, cropped=False, ocr_lang=N
                 (fitz.Rect(w[:4]) * page.rotation_matrix, w[4])
                 for w in page.get_text("words", sort=True)
             ]
-            for kind, score, box in _regions(image, root, cropped):
+            english = Path(root) / "languages/english"
+            enhanced = (
+                not native and ocr_lang == "eng" and (english / "rec.onnx").exists()
+            )
+            if enhanced and not cropped:
+                from parsing_agent.english_cells import regions
+
+                candidates = regions(image, root, _predict)
+            else:
+                candidates = [(*r, None) for r in _regions(image, root, cropped)]
+            for kind, score, box, axes in candidates:
                 if attempted >= max_tables:
                     report["warnings"].append("table_limit")
                     return report
                 attempted += 1
-                if kind != "table":
+                rotated = enhanced and kind == "table rotated"
+                if kind != "table" and not rotated:
                     report["warnings"].append(
                         f"page {index + 1}: rotated table needs review"
                     )
                     continue
                 pad = round(max(image.size) * 0.01)
-                x, y = max(0, int(box[0]) - pad), max(0, int(box[1]) - pad)
+                vertical_pad = pad
+                if enhanced and score and score < 0.8:
+                    vertical_pad = pad * (
+                        6 if box[2] - box[0] > 3 * (box[3] - box[1]) else 4
+                    )
+                    pad *= 3
+                elif (
+                    enhanced
+                    and not rotated
+                    and not axes
+                    and box[3] - box[1] > image.height * 0.25
+                ):
+                    vertical_pad = pad * 2
+                x, y = max(0, int(box[0]) - pad), max(0, int(box[1]) - vertical_pad)
                 crop = image.crop(
                     (
                         x,
                         y,
                         min(image.width, math.ceil(box[2]) + pad),
-                        min(image.height, math.ceil(box[3]) + pad),
+                        min(image.height, math.ceil(box[3]) + vertical_pad),
                     )
                 )
+                if rotated:
+                    crop = crop.transpose(Image.Transpose.ROTATE_270)
                 predictions = _predict(crop, root, "model")
                 words = []
                 for b, token in native:
@@ -484,6 +510,15 @@ def analyze(path, root, *, max_pages=5, max_tables=10, cropped=False, ocr_lang=N
                     len(_tracks(predictions, "table column", 0)),
                 ]
                 refined, rules = refine(crop, predictions)
+                if axes:
+                    from parsing_agent.english_cells import form_grid
+
+                    refined = form_grid(axes, x, y)
+                    rules = {"rows": True, "columns": True}
+                if enhanced and not rules["columns"]:
+                    from parsing_agent.english_cells import reject_false_spans
+
+                    refined = reject_false_spans(refined, words)
                 table = grid(refined, words)
                 if table is None:
                     report["warnings"].append(
@@ -510,9 +545,30 @@ def analyze(path, root, *, max_pages=5, max_tables=10, cropped=False, ocr_lang=N
                             origin = (
                                 "tesseract+ppocr" if origin == "tesseract" else "ppocr"
                             )
-                if not rules["columns"]:
+                if enhanced:
+                    from parsing_agent.english_cells import enrich as english_ocr
+                    from parsing_agent.english_cells import split_double_rows
+
+                    if not rules["rows"]:
+                        split_double_rows(table, words)
+                    # Joining before cell crops prevents cutting a unit header in half.
+                    if not rules["columns"]:
+                        _join_unit_header(table)
+                    try:
+                        english_ocr(table, crop, english)
+                    except Exception as exc:  # noqa: BLE001 - preserve initial OCR
+                        report["warnings"].append(
+                            f"page {index + 1}: English OCR unavailable ({type(exc).__name__})"
+                        )
+                    else:
+                        origin = "tesseract+ppocr" if origin == "tesseract" else "ppocr"
+                if not enhanced and not rules["columns"]:
                     _join_unit_header(table)
                 for cell in table["cells"]:
+                    if rotated:
+                        l, t, r, b = cell["bbox"]
+                        cell["bbox"] = [t, crop.width - r, b, crop.width - l]
+                        table["rotation_clockwise"] = 90
                     cell["bbox"] = [
                         round((value + (x, y)[i % 2]) / (sx, sy)[i % 2], 2)
                         for i, value in enumerate(cell["bbox"])
@@ -535,6 +591,7 @@ def main():
     parser.add_argument("input", nargs="?", type=Path)
     parser.add_argument("--models", type=Path, required=True)
     parser.add_argument("--download", action="store_true")
+    parser.add_argument("--download-english", action="store_true")
     parser.add_argument("--download-korean", action="store_true")
     parser.add_argument("--cropped", action="store_true")
     parser.add_argument("--ocr-lang")
@@ -544,6 +601,10 @@ def main():
     args = parser.parse_args()
     if args.download:
         download(args.models)
+    if args.download_english:
+        from parsing_agent.cell_ocr import download as download_cells
+
+        download_cells(args.models, "english")
     if args.download_korean:
         from parsing_agent.cell_ocr import download as download_korean
 
@@ -562,7 +623,7 @@ def main():
             if args.html
             else json.dumps(report, ensure_ascii=False, indent=2)
         )
-    elif not args.download and not args.download_korean:
+    elif not args.download and not args.download_korean and not args.download_english:
         parser.error("Supply an input or --download")
 
 

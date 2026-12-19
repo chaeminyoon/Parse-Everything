@@ -19,20 +19,30 @@ _GROUPED = re.compile(r"\d{1,3}(?:[.,]\d{3}){2,}")
 _AMOUNT = re.compile(r"[-+−△]?(?:\d[\d,.]*|\(\d[\d,.]*\))")
 
 
-def download(root):
+ENGLISH_FILES = {
+    "rec.onnx": "4e16deb22c4da6468bdca539b2cd3c8687825538b67109177c47d359ab994cd7",
+    "dict.txt": "e025a66d31f327ba0c232e03f407ae8d105e1e709e7ccb3f408aa778c24e70d6",
+}
+
+
+def download(root, language="korean"):
+    if language not in {"english", "korean"}:
+        raise ValueError(language)
     from huggingface_hub import snapshot_download
 
     snapshot_download(
         REPO,
         revision=REVISION,
         local_dir=root,
-        allow_patterns=[f"languages/korean/{name}" for name in FILES],
+        allow_patterns=[f"languages/{language}/{name}" for name in FILES],
     )
-    _validate(Path(root) / "languages/korean")
+    _validate(Path(root) / "languages" / language)
 
 
 def _validate(folder):
-    for name, expected in FILES.items():
+    for name, expected in (
+        ENGLISH_FILES if folder.name == "english" else FILES
+    ).items():
         if hashlib.sha256((folder / name).read_bytes()).hexdigest() != expected:
             raise ValueError(f"Unexpected PP-OCRv5 file: {name}")
 

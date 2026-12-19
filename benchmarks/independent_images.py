@@ -1,4 +1,4 @@
-"""Image-only diagnostic on the first 25 table pages of the paired PDF sample."""
+"""Image-only diagnostic on consecutive sets of 25 table pages of the paired PDF sample."""
 
 import argparse
 import json
@@ -68,11 +68,11 @@ def score(report, tests):
     return tally
 
 
-def evaluate(root, predict):
+def evaluate(root, predict, *, offset=0):
     tests = labels(root)
     totals = Counter()
     names = [n for n in MANIFEST.read_text().splitlines() if n.startswith("tables/")][
-        :25
+        offset : offset + 25
     ]
     if len(names) != 25:
         raise ValueError("Wrong sample size")
@@ -90,11 +90,14 @@ if __name__ == "__main__":
     cli = argparse.ArgumentParser()
     cli.add_argument("root", type=Path)
     cli.add_argument("models", type=Path)
+    cli.add_argument("--offset", type=int, choices=(0, 25, 50, 75, 100, 125), default=0)
     args = cli.parse_args()
     print(
         json.dumps(
             evaluate(
-                args.root, lambda _, png: analyze(png, args.models, ocr_lang="eng")
+                args.root,
+                lambda _, png: analyze(png, args.models, ocr_lang="eng"),
+                offset=args.offset,
             ),
             indent=2,
         )

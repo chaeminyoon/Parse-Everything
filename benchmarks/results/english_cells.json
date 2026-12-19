@@ -1,0 +1,38 @@
+{
+  "development": {
+    "baseline": {
+      "pages": 25,
+      "detected": 22,
+      "warnings": 1,
+      "checks": 139,
+      "cell": 92,
+      "linked": 88
+    },
+    "english": {
+      "pages": 25,
+      "detected": 25,
+      "warnings": 0,
+      "checks": 139,
+      "cell": 137,
+      "linked": 130
+    }
+  },
+  "holdout": {
+    "baseline": {
+      "pages": 25,
+      "detected": 24,
+      "warnings": 0,
+      "checks": 116,
+      "cell": 82,
+      "linked": 67
+    },
+    "english": {
+      "pages": 25,
+      "detected": 25,
+      "warnings": 0,
+      "checks": 116,
+      "cell": 90,
+      "linked": 80
+    }
+  }
+}
