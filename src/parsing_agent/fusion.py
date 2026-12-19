@@ -22,6 +22,7 @@ import re
 from pathlib import Path
 
 from parsing_agent.models import DocumentSource
+from parsing_agent.period_columns import comparable_grid, period_header
 from parsing_agent.table_metrics import (
     Grid,
     extract_reference_grids,
@@ -219,6 +220,17 @@ def _page_index(lines):
     return pages
 
 
+def _region_score(reference, grid, *, alternate=False):
+    if not reference or not period_header(reference[0]):
+        return teds_lite(reference, grid)
+    target = comparable_grid(reference, grid)
+    # Fuzzy text similarity alone can prefer a financial grid with a changed sign.
+    # Never import amounts from an alternate unless every row is source-exact.
+    if alternate and grid != target:
+        return 0.0
+    return teds_lite(target, grid)
+
+
 def fuse_tables_from_alternate(
     source: DocumentSource,
     content: str,
@@ -258,7 +270,7 @@ def fuse_tables_from_alternate(
         for index, (grid, start, _) in enumerate(current_blocks):
             if scope and locations and locations.get(start) not in scope:
                 continue
-            value = teds_lite(reference, grid)
+            value = _region_score(reference, grid)
             if value > score:
                 score, pick = value, index
             if score + _TABLE_SWAP_MARGIN > 1:
@@ -308,7 +320,7 @@ def fuse_tables_from_alternate(
     for reference, current_score, current_pick in pending:
         scope = mapped.get(tuple(map(tuple, reference)))
         alternate_scored = [
-            (teds_lite(reference, grid), pool_index)
+            (_region_score(reference, grid, alternate=True), pool_index)
             for pool_index, (grid, _, _, _) in enumerate(pooled_blocks)
             if pool_index not in used_alternates
             and (not scope or not locations or alternate_pages[pool_index] in scope)

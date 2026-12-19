@@ -22,6 +22,12 @@ try:
 except ImportError:  # pragma: no cover - optional dependency guard
     opendataloader_pdf = None
 
+from parsing_agent.period_columns import (
+    matching_grid,
+    period_header,
+    resolve_periods,
+    section_paths,
+)
 from parsing_agent.borderless_tables import detect_borderless_tables, has_ruled_table_drawings
 from parsing_agent.config import WorkflowConfig
 from parsing_agent.filetype import TEXT_SUFFIXES, is_pdf_source as _is_pdf_source, is_text_like_source
@@ -825,7 +831,36 @@ class LayoutFirstPdfParserAdapter(ParserAdapter):
                         }
                         if is_continuation and isinstance(previous_page, int):
                             table_region["continued_from_page"] = previous_page
-                        if _is_simple_table_candidate(
+                        links = []
+                        if (
+                            config.period_model
+                            and col_count in (5, 6)
+                            and not is_continuation
+                            and config.layout_first_table_format.lower() == "markdown"
+                            and period_header(rows[0])
+                        ):
+                            # Native find_tables cells need not be in row-major order.
+                            if context is None:
+                                context = get_pdf_context(source.path)
+                            grid = matching_grid(
+                                context.get_page_ruled_tables(page_index),
+                                table.bbox,
+                                rows,
+                            )
+                            if grid is not None:
+                                flat = _flatten_merged_table_rows(
+                                    rows, grid.cells, row_count, col_count
+                                )
+                                logical, links = resolve_periods(grid, flat)
+                            if links:
+                                rows = logical
+                                table_region.update(
+                                    geometry_source="fast-pdf",
+                                    period_columns=links,
+                                    col_count=len(rows[0]),
+                                    section_paths=section_paths(rows),
+                                )
+                        if links or _is_simple_table_candidate(
                             rows,
                             cells=list(getattr(table, "cells", []) or []),
                             row_count=row_count,
@@ -845,7 +880,9 @@ class LayoutFirstPdfParserAdapter(ParserAdapter):
                                 structured_table_rows_for_dedupe.append(rows)
                                 table_count += 1
                                 elements.append((rect.y0, rect.x0, "table", table_content))
-                                table_region["extraction_mode"] = "structured"
+                                table_region["extraction_mode"] = (
+                                    "period_columns" if links else "structured"
+                                )
                             else:
                                 table_region["extraction_mode"] = "reference"
                         else:
@@ -1583,6 +1620,14 @@ class FastPdfParserAdapter(ParserAdapter):
                 )
                 if not normalized_rows:
                     continue
+                links = []
+                if (
+                    config.period_model
+                    and config.layout_first_table_format.lower() == "markdown"
+                ):
+                    normalized_rows, links = resolve_periods(
+                        cached_tbl, normalized_rows
+                    )
                 col_cnt = max((len(r) for r in normalized_rows), default=cached_tbl.col_count)
                 table_rects.append(rect)
                 table_rows_for_dedupe.append(normalized_rows)
@@ -1611,6 +1656,13 @@ class FastPdfParserAdapter(ParserAdapter):
                     "extraction_mode": table_payload["extraction_mode"],
                     "has_spanning_cells": cached_tbl.has_spanning_cells,
                 }
+                if links:
+                    for item in (table_payload, region):
+                        item.update(
+                            period_columns=links,
+                            extraction_mode="period_columns",
+                            section_paths=section_paths(normalized_rows),
+                        )
                 if cached_tbl.label_text:
                     region["label"] = cached_tbl.label_text
                     table_label_pages.setdefault(cached_tbl.label_text, page_index)
@@ -1776,6 +1828,8 @@ class FastPdfParserAdapter(ParserAdapter):
                     and kind == "table"
                     and isinstance(payload, dict)
                     and last_table_entry is not None
+                    and "period_columns" not in last_table_entry
+                    and "period_columns" not in payload
                     and config.layout_first_merge_multipage_tables
                     and last_table_entry["pages"][-1] == page_index - 1
                     and last_table_entry["col_count"] == payload["col_count"]
@@ -1866,11 +1920,21 @@ class FastPdfParserAdapter(ParserAdapter):
                         {
                             "kind": "table",
                             "table_id": entry["table_id"],
+                            **(
+                                {
+                                    "period_columns": entry["period_columns"],
+                                    "section_paths": entry["section_paths"],
+                                }
+                                if "period_columns" in entry
+                                else {}
+                            ),
                             "page": entry["page"],
                             "pages": list(entry["pages"]),
                             "bbox": entry["bbox"],
                             "headers": list(rows[0]) if rows else [],
-                            "rows": [list(r) for r in rows[1:]] if len(rows) > 1 else [],
+                            "rows": [list(r) for r in rows[1:]]
+                            if len(rows) > 1
+                            else [],
                             "row_count": len(rows),
                             "col_count": entry["col_count"],
                             "has_spanning_cells": bool(entry.get("has_spanning_cells")),

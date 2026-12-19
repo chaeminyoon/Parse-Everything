@@ -18,6 +18,8 @@ from difflib import SequenceMatcher
 
 import fitz
 
+from parsing_agent.period_columns import comparable_grid
+
 Grid = list[list[str]]
 
 _WS_RE = re.compile(r"\s+")
@@ -195,6 +197,7 @@ def calculate_table_cell_similarity(
     *,
     grids=None,
     pair_cache=None,
+    period_model=False,
 ) -> float | None:
     """PDF 기준 그리드 각각을 후보의 가장 비슷한 표와 매칭해 평균 낸다.
 
@@ -236,18 +239,23 @@ def calculate_table_cell_similarity(
             # Skip candidates whose token overlap is far below the already-found best match
             if ref_len > 0 and best >= 0.85 and len(ref_tokens & cand_tokens[idx]) < top_overlap * 0.6:
                 break
+            source_grid = (
+                comparable_grid(reference, candidate_grids[idx])
+                if period_model
+                else reference
+            )
             if pair_cache is None:
-                score = teds_lite_best_offset(reference, candidate_grids[idx])
+                score = teds_lite_best_offset(source_grid, candidate_grids[idx])
             else:
                 key = (
-                    tuple(map(tuple, reference)),
+                    tuple(map(tuple, source_grid)),
                     tuple(map(tuple, candidate_grids[idx])),
                 )
                 if key not in pair_cache:
                     if len(pair_cache) >= 512:
                         pair_cache.pop(next(iter(pair_cache)))
                     pair_cache[key] = teds_lite_best_offset(
-                        reference, candidate_grids[idx]
+                        source_grid, candidate_grids[idx]
                     )
                 score = pair_cache[key]
             if score > best:

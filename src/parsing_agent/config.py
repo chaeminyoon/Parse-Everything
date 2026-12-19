@@ -266,6 +266,9 @@ class WorkflowConfig:
     contact_policy: dict = field(default_factory=dict)
     routing_evidence: dict[str, dict[str, list[int]]] = field(default_factory=dict)
     routing_examples: dict = field(default_factory=dict)
+    period_model: bool = field(
+        default_factory=lambda: _env_flag("PARSING_AGENT_PERIOD_MODEL", False)
+    )
     panel_row_tolerance: float = field(
         default_factory=lambda: float(os.getenv("PARSING_AGENT_PANEL_TOLERANCE", "7"))
     )

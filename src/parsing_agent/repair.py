@@ -5,6 +5,7 @@ from dataclasses import replace
 import re
 from typing import Any
 
+from parsing_agent.period_columns import period_header
 from parsing_agent.revisions import Revision, synchronize
 from parsing_agent.filetype import is_pdf
 from parsing_agent.fusion import fuse_missing_body_lines, fuse_tables_from_alternate
@@ -559,6 +560,8 @@ def _remove_duplicate_table_blocks(text: str) -> str:
 def _has_merged_leading_gaps(text: str) -> bool:
     lines = text.splitlines()
     for start, end in _extract_strict_table_blocks(lines):
+        if any(period_header(_table_row_cells(line)) for line in lines[start:end]):
+            continue
         previous: list[str] | None = None
         for index in range(start, end):
             cells = _table_row_cells(lines[index])
@@ -588,6 +591,8 @@ def _fill_merged_leading_cells(text: str) -> str:
     lines = text.splitlines()
     result = list(lines)
     for start, end in _extract_strict_table_blocks(lines):
+        if any(period_header(_table_row_cells(line)) for line in lines[start:end]):
+            continue
         previous: list[str] | None = None
         for index in range(start, end):
             cells = _table_row_cells(lines[index])

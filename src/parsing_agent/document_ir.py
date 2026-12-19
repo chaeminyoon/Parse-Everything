@@ -13,6 +13,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from parsing_agent.models import DocumentSource, ParseCandidate
+from parsing_agent.period_columns import compact, period_header, section_paths
 from parsing_agent.revisions import Revision, synchronize
 
 _NUMBER_RE = re.compile(
@@ -27,6 +28,12 @@ def _extract_header_numeric_pairs(
     headers: list[str], rows: list[list[str]]
 ) -> list[dict[str, Any]]:
     pairs: list[dict[str, Any]] = []
+    financial = period_header(headers)
+    sections = (
+        {path["row"] - 1: path["section"] for path in section_paths([headers, *rows])}
+        if financial
+        else {}
+    )
     for r_idx, row in enumerate(rows):
         row_label = str(row[0]).strip() if row else ""
         for c_idx, cell in enumerate(row):
@@ -37,11 +44,20 @@ def _extract_header_numeric_pairs(
             if not nums:
                 continue
             header = str(headers[c_idx]).strip() if c_idx < len(headers) else ""
+            if financial:
+                if c_idx == 0 or compact(header) == "주석":
+                    continue
+                if len(nums) == 1 and compact(cell_str) in {
+                    f"({nums[0]})",
+                    f"△{nums[0]}",
+                }:
+                    nums = [compact(cell_str)]
             for num in nums:
                 pairs.append(
                     {
                         "header": header,
                         "row_label": row_label,
+                        **({"section": sections[r_idx]} if r_idx in sections else {}),
                         "value": num,
                         "row_index": r_idx,
                         "col_index": c_idx,
@@ -63,6 +79,8 @@ class IRTable:
     has_spanning_cells: bool = False
     header_numeric_pairs: list[dict[str, Any]] = field(default_factory=list)
 
+    period_columns: list[dict[str, Any]] = field(default_factory=list)
+
     def to_dict(self) -> dict[str, Any]:
         return {
             "table_id": self.table_id,
@@ -74,6 +92,11 @@ class IRTable:
             "row_count": self.row_count,
             "col_count": self.col_count,
             "has_spanning_cells": self.has_spanning_cells,
+            **(
+                {"period_columns": list(self.period_columns)}
+                if self.period_columns
+                else {}
+            ),
             "header_numeric_pairs": list(self.header_numeric_pairs),
         }
 
@@ -318,6 +341,7 @@ def build_document_ir(
                 ),
                 col_count=int(item.get("col_count") or len(headers)),
                 has_spanning_cells=bool(item.get("has_spanning_cells")),
+                period_columns=list(item.get("period_columns") or []),
                 header_numeric_pairs=_extract_header_numeric_pairs(headers, rows),
             )
             tables.append(ir_table)

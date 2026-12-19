@@ -1313,6 +1313,7 @@ class DeterministicEvaluator(CandidateEvaluator):
                     candidate_text,
                     grids=revision.grids() if revision else None,
                     pair_cache=self._pairs,
+                    period_model=getattr(self._config, "period_model", False),
                 )
             except Exception:  # noqa: BLE001 - 진단 메트릭 실패가 평가를 막으면 안 된다
                 metrics.table_cell_similarity = None

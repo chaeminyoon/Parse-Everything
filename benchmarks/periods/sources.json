@@ -1,0 +1,37 @@
+{
+  "f0": {
+    "url": "https://www.hyundai.com/content/dam/hyundai/ww/en/images/company/investor-relations/financial-Information/report-ko/consolidated-report-ko/2024/2024-q4-consolidated-review-report-ko.pdf",
+    "sha256": "22e51123e9d4785955dc0eeb9961b4a807bb688003ce09b6e25d359c9542eb4a",
+    "split": "train"
+  },
+  "f3": {
+    "url": "https://images.samsung.com/kdp/ir/general-meeting/2025_SEC_Reference_Material_kor_03_00.pdf",
+    "sha256": "9a5bf45d43634c62c94cc2b34909b08fe2861388e314f4d5fe4ea41a99d35878",
+    "split": "train"
+  },
+  "g0": {
+    "url": "https://www.lksamyang.com/upload/file/20250318%EC%97%B0%EA%B2%B0%EA%B0%90%EC%82%AC%EB%B3%B4%EA%B3%A0%EC%84%9C%28LK%EC%82%BC%EC%96%91%29.pdf",
+    "sha256": "fa0a8d14b8945bb1a54e3ee1d818c41fb03cb6911eefdf2ad5ed067934473ac7",
+    "split": "test"
+  },
+  "g1": {
+    "url": "https://www.glovis.net/upload/files/2025/06/c84ddc36-dcf5-4ee8-9007-f2ca63b863db.pdf",
+    "sha256": "d302b77d36428a978ec31731d031d50efb9e739b4888aff2c6f9e54045096c0c",
+    "split": "test"
+  },
+  "g2": {
+    "url": "https://www.sk-inc.com/_upload/ACTL/b30ffeaf-d855-44b6-ae3d-0ae3bdedc787.pdf",
+    "sha256": "b39d7870637e16de3aca8e74f6602794b7509ebd18ffb900022a596fc5ff7f55",
+    "split": "test"
+  },
+  "60671": {
+    "url": "https://www.mof.go.kr/jfile/readDownloadFile.do?fileType=MOF_ARTICLE&fileTypeSeq=60671&fileNum=1",
+    "sha256": "8994f12bb84c246244512407ad30708d07363ef1859a543dabaff292ae34f6f5",
+    "split": "train"
+  },
+  "69487": {
+    "url": "https://www.mof.go.kr/jfile/readDownloadFile.do?fileType=MOF_ARTICLE&fileTypeSeq=69487&fileNum=1",
+    "sha256": "4b3510ab80ba2bc207508e3fc6f4240b6502953f5fdade984feba80c93a793d2",
+    "split": "train"
+  }
+}

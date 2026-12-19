@@ -19,6 +19,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+period-training = ["scikit-learn==1.8.0"]
 dev = ["pytest>=8.0"]
 bench = [
     "markitdown[pdf]>=0.1.6",
