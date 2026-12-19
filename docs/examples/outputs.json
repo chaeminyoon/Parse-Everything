@@ -1,0 +1,338 @@
+{
+  "bls-1": {
+    "source": "https://www.bls.gov/news.release/archives/empsit_01052024.pdf",
+    "page": 14,
+    "markdown": [
+      "| Employment status, sex, and age | Not seasonally adjusted / Dec. 2022 | Not seasonally adjusted / Nov. 2023 | Not seasonally adjusted / Dec. 2023 | Seasonally adjusted / Dec. 2022 | Seasonally adjusted / Aug. 2023 | Seasonally adjusted / Sept. 2023 | Seasonally adjusted / Oct. 2023 | Seasonally adjusted / Nov. 2023 | Seasonally adjusted / Dec. 2023 |",
+      "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |",
+      "| TOTAL / Civilian noninstitutional population | 264,844 | 267,822 | 267,991 | 264,844 | 267,213 | 267,428 | 267,642 | 267,822 | 267,991 |",
+      "| TOTAL / Civilian labor force | 164,224 | 167,977 | 166,661 | 164,998 | 167,840 | 167,897 | 167,723 | 168,127 | 167,451 |",
+      "| TOTAL / Participation rate | 62.0 | 62.7 | 62.2 | 62.3 | 62.8 | 62.8 | 62.7 | 62.8 | 62.5 |"
+    ],
+    "human_review_decision": {
+      "decision": "auto_accept",
+      "auto_processable": true,
+      "confidence": 0.9005,
+      "review_priority": "none",
+      "review_reasons": []
+    }
+  },
+  "60671-2": {
+    "source": "https://www.mof.go.kr/jfile/readDownloadFile.do?fileType=MOF_ARTICLE&fileTypeSeq=60671&fileNum=1",
+    "page": 2,
+    "markdown": [
+      "| 구 분 | 합 계 / 건수 | 합 계 / 금액 | 지방청 / 건수 | 지방청 / 금액 | 지자체 / 건수 | 지자체 / 금액 |",
+      "| --- | --- | --- | --- | --- | --- | --- |",
+      "| 1. 외곽시설 | 1 | 537 | 1 | 537 | - | - |",
+      "| 2. 임항교통시설 | 2 | 3,544 | 1 | 3,466 | 1 | 78 |",
+      "| 3. 계류시설 | 11 | 225,299 | 8 | 207,057 | 3 | 18,242 |"
+    ],
+    "human_review_decision": {
+      "decision": "human_review",
+      "auto_processable": false,
+      "confidence": 0.8434,
+      "review_priority": "medium",
+      "review_reasons": [
+        "low_table_cell_similarity"
+      ]
+    }
+  },
+  "69487-2": {
+    "source": "https://www.mof.go.kr/jfile/readDownloadFile.do?fileType=MOF_ARTICLE&fileTypeSeq=69487&fileNum=1",
+    "page": 2,
+    "markdown": [
+      "| 구분 | 구분 | 구분 | 2025년 (1~10월) | 2026년 (1~10월) | 비중 | 증감 | 증감률 |",
+      "| --- | --- | --- | --- | --- | --- | --- | --- |",
+      "| 전체 | 구분 | 물량 | 61.0 | 64.4 | 100.0% | 3.4 | 5.5% |",
+      "| 전체 | 구분 | 금액 | 27.1 | 30.3 | 100.0% | 3.2 | 11.9% |",
+      "| 김 | 구분 | 물량 | 3.2 | 3.3 | 5.1% | 0.1 | 3.7% |",
+      "| 김 | 구분 | 금액 | 9.6 | 9.6 | 31.7% | 0.1 | 0.7% |"
+    ],
+    "human_review_decision": {
+      "decision": "human_review",
+      "auto_processable": false,
+      "confidence": 0.7867,
+      "review_priority": "medium",
+      "review_reasons": [
+        "quality_gate_failed"
+      ]
+    }
+  },
+  "g1-13": {
+    "source": "https://www.glovis.net/upload/files/2025/06/c84ddc36-dcf5-4ee8-9007-f2ca63b863db.pdf",
+    "page": 13,
+    "markdown": [
+      "| 과 목 | 주석 | 제 24 기 | 제 23 기 |",
+      "| --- | --- | --- | --- |",
+      "| I. 매출액 | 26,30,32 | 28,407,374,301,315 | 25,683,197,164,064 |",
+      "| II. 매출원가 | 23,26 | 25,957,178,819,827 | 23,591,728,438,829 |",
+      "| III. 매출총이익 |  | 2,450,195,481,488 | 2,091,468,725,235 |",
+      "| IV. 판매비와관리비 | 22,23 | 697,328,039,262 | 537,436,215,148 |",
+      "| V. 영업이익 |  | 1,752,867,442,226 | 1,554,032,510,087 |"
+    ],
+    "human_review_decision": {
+      "decision": "auto_accept",
+      "auto_processable": true,
+      "confidence": 0.9079,
+      "review_priority": "none",
+      "review_reasons": []
+    },
+    "ir_excerpt": {
+      "table_id": "p1-t1",
+      "pages": [
+        1
+      ],
+      "bbox": [
+        50.0,
+        146.0,
+        545.0,
+        486.0
+      ],
+      "headers": [
+        "과 목",
+        "주석",
+        "제 24 기",
+        "제 23 기"
+      ],
+      "rows": [
+        [
+          "I. 매출액",
+          "26,30,32",
+          "28,407,374,301,315",
+          "25,683,197,164,064"
+        ],
+        [
+          "II. 매출원가",
+          "23,26",
+          "25,957,178,819,827",
+          "23,591,728,438,829"
+        ],
+        [
+          "III. 매출총이익",
+          "",
+          "2,450,195,481,488",
+          "2,091,468,725,235"
+        ],
+        [
+          "IV. 판매비와관리비",
+          "22,23",
+          "697,328,039,262",
+          "537,436,215,148"
+        ],
+        [
+          "V. 영업이익",
+          "",
+          "1,752,867,442,226",
+          "1,554,032,510,087"
+        ]
+      ]
+    }
+  },
+  "f3-22": {
+    "source": "https://images.samsung.com/kdp/ir/general-meeting/2025_SEC_Reference_Material_kor_03_00.pdf",
+    "page": 22,
+    "input": "PNG 2x",
+    "review_required": true,
+    "table_excerpt": {
+      "rows": 19,
+      "columns": 5,
+      "text_source": "tesseract+ppocr",
+      "page_size": [
+        892.5,
+        1263.0
+      ]
+    },
+    "cells": [
+      {
+        "row": 0,
+        "column": 0,
+        "rowspan": 1,
+        "colspan": 1,
+        "header": true,
+        "bbox": [
+          74.61,
+          270.4,
+          299.6,
+          296.23
+        ],
+        "text": "과 목",
+        "ocr": {
+          "original": "과 목",
+          "alternatives": [
+            [
+              "과 목",
+              0.9432
+            ],
+            [
+              "과 목",
+              0.9827
+            ]
+          ],
+          "selection": "agreement"
+        }
+      },
+      {
+        "row": 0,
+        "column": 1,
+        "rowspan": 1,
+        "colspan": 2,
+        "header": true,
+        "bbox": [
+          299.6,
+          270.4,
+          557.88,
+          296.23
+        ],
+        "text": "제 56 ( 당 ) 기",
+        "span_source": "pixel_rules",
+        "ocr": {
+          "original": "제 56 ( 당 ) 기",
+          "alternatives": [
+            [
+              "제 56 (당) 기",
+              0.878
+            ],
+            [
+              "제 56(당) 기",
+              0.9326
+            ]
+          ],
+          "selection": "agreement"
+        }
+      },
+      {
+        "row": 0,
+        "column": 3,
+        "rowspan": 1,
+        "colspan": 2,
+        "header": true,
+        "bbox": [
+          557.88,
+          270.4,
+          816.74,
+          296.23
+        ],
+        "text": "제 55 (전) 기",
+        "span_source": "pixel_rules",
+        "ocr": {
+          "original": "제 55 (전) 기",
+          "alternatives": [
+            [
+              "제 55(전) 기",
+              0.899
+            ],
+            [
+              "제 55(전) 기",
+              0.901
+            ]
+          ],
+          "selection": "agreement"
+        }
+      },
+      {
+        "row": 5,
+        "column": 0,
+        "rowspan": 1,
+        "colspan": 1,
+        "header": false,
+        "bbox": [
+          74.61,
+          404.16,
+          299.6,
+          431.14
+        ],
+        "text": "IV. 영 업 이 익",
+        "ocr": {
+          "original": "Vise 809",
+          "alternatives": [
+            [
+              "IV. 영 업 이 익",
+              0.9723
+            ],
+            [
+              "IV. 영 업 이 익",
+              0.9483
+            ]
+          ],
+          "selection": "recognizer"
+        }
+      },
+      {
+        "row": 5,
+        "column": 1,
+        "rowspan": 1,
+        "colspan": 1,
+        "header": false,
+        "bbox": [
+          299.6,
+          404.16,
+          428.74,
+          431.14
+        ],
+        "text": ""
+      },
+      {
+        "row": 5,
+        "column": 2,
+        "rowspan": 1,
+        "colspan": 1,
+        "header": false,
+        "bbox": [
+          428.74,
+          404.16,
+          557.88,
+          431.14
+        ],
+        "text": "32,725,961",
+        "ocr": {
+          "original": "32,725,961",
+          "alternatives": [
+            [
+              "32,725,961",
+              0.9995
+            ]
+          ],
+          "selection": "agreement"
+        }
+      },
+      {
+        "row": 5,
+        "column": 3,
+        "rowspan": 1,
+        "colspan": 1,
+        "header": false,
+        "bbox": [
+          557.88,
+          404.16,
+          687.6,
+          431.14
+        ],
+        "text": ""
+      },
+      {
+        "row": 5,
+        "column": 4,
+        "rowspan": 1,
+        "colspan": 1,
+        "header": false,
+        "bbox": [
+          687.6,
+          404.16,
+          816.74,
+          431.14
+        ],
+        "text": "6,566,976",
+        "ocr": {
+          "original": "6,566,976",
+          "alternatives": [
+            [
+              "6,566,976",
+              0.9727
+            ]
+          ],
+          "selection": "agreement"
+        }
+      }
+    ]
+  }
+}

@@ -18,7 +18,7 @@
 </p>
 
 <p align="center">
-  <a href="#3초-만에-보는-차이">실제 결과</a> ·
+  <a href="#실제-파싱-결과">실제 파싱 결과</a> ·
   <a href="#30초-빠른-시작">빠른 시작</a> ·
   <a href="#벤치마크">벤치마크</a> ·
   <a href="#복잡한-실전-pdf-파싱-사례">복잡한 PDF</a> ·
@@ -28,11 +28,196 @@
 
 ---
 
-## 3초 만에 보는 차이
+**Parse Everything**은 PDF, 스캔 이미지, 오피스 문서를 Markdown과 구조화된 JSON으로 변환합니다. 검색 색인을 만들기 전에 셀 좌표와 OCR 후보를 대조하고 검토가 필요한 문서를 골라낼 수 있습니다.
 
-대부분의 파서는 재무표 숫자가 빠져 `100 + 200 + 300 != 900`이 되거나, 2단 논문 순서가 뒤섞이거나, OCR이 `Ambroxol 30mg`을 `Ambroxol 30078`로 잘못 읽고도 **신뢰도 90.5%로 조용히 통과**시킵니다.
+## 실제 파싱 결과
 
-**Parse Everything은 깨진 결과가 RAG 벡터 DB나 업무 시스템에 들어가기 전에 스스로 멈춥니다.**
+[다섯 사례의 출력 발췌 JSON](docs/examples/outputs.json) · [CLI 예시 12종](docs/EXAMPLES.ko.md)
+
+### 삼성전자 · 이미지에서 영업이익 행 복원
+
+[연결 손익계산서 · 22쪽](https://images.samsung.com/kdp/ir/general-meeting/2025_SEC_Reference_Material_kor_03_00.pdf#page=22)
+
+![두 기간의 병합 머리글과 영업이익 금액이 있는 원본 표](docs/examples/income.png)
+
+전체 페이지를 2배 크기 PNG로 변환해 입력했습니다. 위는 해당 부분입니다. 두 열에 걸친 기간 제목을 유지하고 처음 읽은 값과 최종 선택값을 함께 기록합니다.
+
+| 셀 (0부터 시작) | Tesseract | 선택한 텍스트 | 선택 근거 |
+|---|---|---|---|
+| [5, 0] | `Vise 809` | `IV. 영 업 이 익` | `recognizer` |
+| [5, 2] | `32,725,961` | `32,725,961` | `agreement` |
+| [5, 4] | `6,566,976` | `6,566,976` | `agreement` |
+
+금액 단위는 백만원입니다. 이미지 표 결과에는 `review_required: true`가 남습니다.
+
+<details>
+<summary>행 이름의 좌표와 OCR 후보 두 개 보기</summary>
+
+```json
+{
+  "row": 5,
+  "column": 0,
+  "rowspan": 1,
+  "colspan": 1,
+  "header": false,
+  "bbox": [
+    74.61,
+    404.16,
+    299.6,
+    431.14
+  ],
+  "text": "IV. 영 업 이 익",
+  "ocr": {
+    "original": "Vise 809",
+    "alternatives": [
+      [
+        "IV. 영 업 이 익",
+        0.9723
+      ],
+      [
+        "IV. 영 업 이 익",
+        0.9483
+      ]
+    ],
+    "selection": "recognizer"
+  }
+}
+```
+
+</details>
+
+### 해양수산부 · 항만시설별 허가 현황과 검토 판정
+
+[2024년 비관리청 항만개발사업 시행허가 현황 · 2쪽](https://www.mof.go.kr/jfile/readDownloadFile.do?fileType=MOF_ARTICLE&fileTypeSeq=60671&fileNum=1#page=2)
+
+![합계와 지방청·지자체별 건수 및 금액이 있는 원본 표](docs/examples/ports.png)
+
+한 페이지의 두 번째 표에서 기관별 건수와 금액을 나누고 원본의 대시를 보존했습니다. 금액 단위는 백만원입니다. 셀 유사도가 낮아 이 페이지는 검토 대상으로 분류됐습니다.
+
+| 구 분 | 합 계 / 건수 | 합 계 / 금액 | 지방청 / 건수 | 지방청 / 금액 | 지자체 / 건수 | 지자체 / 금액 |
+| --- | --- | --- | --- | --- | --- | --- |
+| 1. 외곽시설 | 1 | 537 | 1 | 537 | - | - |
+| 2. 임항교통시설 | 2 | 3,544 | 1 | 3,466 | 1 | 78 |
+| 3. 계류시설 | 11 | 225,299 | 8 | 207,057 | 3 | 18,242 |
+
+```json
+{
+  "decision": "human_review",
+  "auto_processable": false,
+  "confidence": 0.8434,
+  "review_priority": "medium",
+  "review_reasons": [
+    "low_table_cell_similarity"
+  ]
+}
+```
+
+### 미국 고용 통계 · 같은 달의 두 열 구분
+
+[미국 노동통계국, 표 A-1 · 14쪽](https://www.bls.gov/news.release/archives/empsit_01052024.pdf#page=14)
+
+![계절조정 전후에 각각 등장하는 2023년 12월 열](docs/examples/employment.png)
+
+2023년 12월 경제활동인구는 계절조정 전과 후가 다릅니다. 상위 제목과 월을 결합한 Markdown 출력에서 10개 열 중 3개만 골랐습니다. 인원은 천 명 단위이고 참가율은 %입니다.
+
+| Employment status, sex, and age | Not seasonally adjusted / Dec. 2023 | Seasonally adjusted / Dec. 2023 |
+| --- | --- | --- |
+| TOTAL / Civilian noninstitutional population | 267,991 | 267,991 |
+| TOTAL / Civilian labor force | 166,661 | 167,451 |
+| TOTAL / Participation rate | 62.2 | 62.5 |
+
+<details>
+<summary>현대글로비스 · 연결 손익계산서의 Document IR 보기</summary>
+
+[현대글로비스 연결 손익계산서 · 13쪽](https://www.glovis.net/upload/files/2025/06/c84ddc36-dcf5-4ee8-9007-f2ca63b863db.pdf#page=13)
+
+한 쪽만 잘라 입력했으므로 IR의 페이지 번호는 1입니다. 금액 단위는 원이며 첫 다섯 행을 발췌했습니다.
+
+```json
+{
+  "table_id": "p1-t1",
+  "pages": [
+    1
+  ],
+  "bbox": [
+    50.0,
+    146.0,
+    545.0,
+    486.0
+  ],
+  "headers": [
+    "과 목",
+    "주석",
+    "제 24 기",
+    "제 23 기"
+  ],
+  "rows": [
+    [
+      "I. 매출액",
+      "26,30,32",
+      "28,407,374,301,315",
+      "25,683,197,164,064"
+    ],
+    [
+      "II. 매출원가",
+      "23,26",
+      "25,957,178,819,827",
+      "23,591,728,438,829"
+    ],
+    [
+      "III. 매출총이익",
+      "",
+      "2,450,195,481,488",
+      "2,091,468,725,235"
+    ],
+    [
+      "IV. 판매비와관리비",
+      "22,23",
+      "697,328,039,262",
+      "537,436,215,148"
+    ],
+    [
+      "V. 영업이익",
+      "",
+      "1,752,867,442,226",
+      "1,554,032,510,087"
+    ]
+  ]
+}
+```
+
+</details>
+
+<details>
+<summary>수산물 수출 통계 · 반복된 머리글과 품질 검사 결과 보기</summary>
+
+[해양수산부 수산물 수출실적 누계 · 2쪽](https://www.mof.go.kr/jfile/readDownloadFile.do?fileType=MOF_ARTICLE&fileTypeSeq=69487&fileNum=1#page=2)
+
+첫 세 열의 제목이 모두 구분으로 추출됐습니다. 아래에 실제 출력을 그대로 남겼습니다.
+
+| 구분 | 구분 | 구분 | 2025년 (1~10월) | 2026년 (1~10월) | 비중 | 증감 | 증감률 |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 전체 | 구분 | 물량 | 61.0 | 64.4 | 100.0% | 3.4 | 5.5% |
+| 전체 | 구분 | 금액 | 27.1 | 30.3 | 100.0% | 3.2 | 11.9% |
+| 김 | 구분 | 물량 | 3.2 | 3.3 | 5.1% | 0.1 | 3.7% |
+| 김 | 구분 | 금액 | 9.6 | 9.6 | 31.7% | 0.1 | 0.7% |
+
+```json
+{
+  "decision": "human_review",
+  "auto_processable": false,
+  "confidence": 0.7867,
+  "review_priority": "medium",
+  "review_reasons": [
+    "quality_gate_failed"
+  ]
+}
+```
+
+</details>
+
+<details>
+<summary>추가 OCR 예시 · 회전된 처방전과 손글씨 처방전</summary>
 
 <p align="center">
   <img src="docs/images/showcase/card_rx_hook.png" alt="270도 회전 처방전: Tesseract 30mg->30078 오인식을 도메인 불변식이 차단 vs Apple M5 Vision 0.57초 무편집 출력 자동 승인" width="100%">
@@ -42,16 +227,13 @@
   <img src="docs/images/showcase/card_real_rx_photo.png" alt="실제 구겨진 손글씨 처방전 사진(Wikimedia): Tesseract와 Apple M5 Vision 무편집 출력 비교 및 안전한 human_review 격리" width="100%">
 </p>
 
-**이런 팀을 위해 만들었습니다:**
-- **RAG · AI 엔지니어**: 병합 표 깨짐, 2단 본문 뒤섞임, 출처 없는 청킹에 지친 팀 (`<문서>.ir.json` bbox 좌표 근거 + `figures/` 자동 크롭).
-- **금융 · 의료 · 공공 문서 자동화 팀**: 숫자 하나(`30mg -> 30078`, 합계 불일치)가 치명적이어서 위험 문서만 정확히 `human_review`로 걸러내야 하는 팀.
-- **로컬 · 보안 우선 팀**: 페이지당 API 과금 없이 오프라인 `15.1 ms` PDF 파싱과 Apple Vision / 로컬 VLM OCR을 쓰고 싶은 팀.
+</details>
 
 ---
 
 ## 30초 빠른 시작
 
-Python 3.11+와 [uv](https://docs.astral.sh/uv/)만 있으면 됩니다. **API 키 없이 100% 오프라인으로 동작합니다.**
+Python 3.11+와 [uv](https://docs.astral.sh/uv/)만 있으면 됩니다. 설치 후 기본 파서는 API 키 없이 로컬에서 실행됩니다.
 
 ```bash
 git clone https://github.com/chaeminyoon/Parse-Everything
@@ -62,6 +244,18 @@ uv sync --extra dev --extra mac-ocr
 ```
 
 [이미지 표 인식 설치와 사용법](docs/image-tables.md) · 로컬 Table Transformer와 선택적 OCR로 PDF 및 스캔 이미지에서 병합 셀과 좌표를 추출합니다.
+
+### 이미지 표 직접 실행하기
+
+Tesseract와 한국어·영어 언어 데이터를 먼저 설치합니다. 첫 명령은 고정된 버전의 모델을 받습니다. 삼성전자 예시는 원본 22쪽 전체를 2배로 렌더링한 `page.png`를 사용합니다.
+
+[원본 PDF](https://images.samsung.com/kdp/ir/general-meeting/2025_SEC_Reference_Material_kor_03_00.pdf)를 `samsung.pdf`로 저장하세요.
+
+```bash
+uv run python -c "import fitz; doc=fitz.open('samsung.pdf'); doc[21].get_pixmap(matrix=fitz.Matrix(2,2)).save('page.png')"
+uv run --extra image-tables --extra cell-ocr parsing-image-tables --models "$HOME/.cache/parse-everything/tatr" --download --download-korean
+uv run --extra image-tables --extra cell-ocr parsing-image-tables --models "$HOME/.cache/parse-everything/tatr" --ocr-lang kor+eng page.png > cells.json
+```
 
 ### CLI 실행
 
@@ -97,6 +291,19 @@ ir_path = artifacts["document_ir"]                 # outputs/demo/dredging_plan.
 ---
 
 ## 벤치마크
+
+### 다국어 이미지 표 평가
+
+두 집단에 동일한 영어 OCR 설정을 적용했습니다. 관계 검사는 목표 셀과 정답에 지정된 이웃 셀 또는 머리글까지 모두 일치해야 통과합니다.
+
+| 최초 평가 | 셀 텍스트 | 셀과 관계 |
+|---|---:|---:|
+| 개발 25쪽 | 137/139 (98.6%) | 130/139 (93.5%) |
+| 최초 평가까지 따로 둔 25쪽 | 90/116 (77.6%) | 80/116 (69.0%) |
+
+오류를 검토한 뒤 같은 자료에서 관계 일치가 각각 131/139건, 81/116건으로 늘었습니다. 새로운 문서의 예상 성능은 최초 평가 결과를 참고하세요.
+
+[전후 비교](benchmarks/results/english_cells.json) · [공개 PDF 1,000쪽과 읽기 순서 평가](benchmarks/results/independent.md) · [한국어 재무표 결과](benchmarks/results/korean_images.json)
 
 ### 문서 보존과 검토 기준
 
