@@ -1,0 +1,58 @@
+{
+  "revision": "54a96a6fb6a2bd3b297e59869491db4d3625b711",
+  "input_sha256": "6167b05529bbebb98a94dc4c59bfb3029afa6653f93f52505c109ffbba62abb5",
+  "pages": 1000,
+  "groups": {
+    "old_scans_math": 5,
+    "tables": 156,
+    "headers_footers": 228,
+    "old_scans": 80,
+    "long_tiny_text": 9,
+    "arxiv_math": 440,
+    "multi_column": 82
+  },
+  "pages_with_checks": 539,
+  "checks": {
+    "cell_text": 853,
+    "absent": 515,
+    "present": 290,
+    "order": 448
+  },
+  "engines": {
+    "fast": {
+      "nonempty": 890,
+      "errors": {},
+      "passed": {
+        "cell_text": 674,
+        "absent": 168,
+        "present": 10,
+        "order": 98
+      },
+      "median_ms": 21.41
+    },
+    "pymupdf4llm": {
+      "nonempty": 878,
+      "errors": {
+        "TimeoutError": 1
+      },
+      "passed": {
+        "cell_text": 564,
+        "absent": 217,
+        "present": 12,
+        "order": 93
+      },
+      "median_ms": 149.33
+    },
+    "poppler": {
+      "nonempty": 890,
+      "errors": {},
+      "passed": {
+        "cell_text": 667,
+        "absent": 137,
+        "present": 8,
+        "order": 24
+      },
+      "median_ms": 20.06
+    }
+  }
+}
