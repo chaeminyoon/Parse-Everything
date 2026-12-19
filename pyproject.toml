@@ -29,6 +29,7 @@ image-tables = [
     "numpy>=1.26",
     "huggingface-hub>=0.26,<1",
 ]
+cell-ocr = ["onnxruntime>=1.19,<2"]
 period-training = ["scikit-learn==1.8.0"]
 dev = ["pytest>=8.0"]
 bench = [

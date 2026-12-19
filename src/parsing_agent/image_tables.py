@@ -117,7 +117,7 @@ def _members(box, tracks, axis):
     ]
 
 
-def _rules(mask, axis, tracks):
+def _rules(mask, axis, tracks, *, closed=False):
     import numpy as np
 
     density = mask.mean(axis=axis)
@@ -128,6 +128,16 @@ def _rules(mask, axis, tracks):
         return None
     # Some tables have interior rules but no outside border.
     start, end = tracks[0][axis], tracks[-1][axis + 2]
+    if closed:
+        # Reject partial axes, tiny slivers and header shading.
+        if (
+            abs(len(cuts) - 1 - len(tracks)) > max(2, len(tracks) * 0.25)
+            or min(np.diff(cuts)) < 6
+            or cuts[-1] - cuts[0] < 0.90 * (end - start)
+            or any(len(g) > 8 for g in groups)
+        ):
+            return None
+        return cuts
     if cuts[0] - start > max(8, (end - start) * 0.035):
         cuts.insert(0, max(0, int(start)))
     if end - cuts[-1] > max(8, (end - start) * 0.035):
@@ -193,6 +203,22 @@ def refine(image, items):
     mask = np.asarray(image.convert("L")) < 180
     xs = _rules(mask, 0, _tracks(items, "table column", 0))
     ys = _rules(mask, 1, _tracks(items, "table row", 1))
+    # Very light hairlines can vanish after rasterization. Retry only when
+    # both axes support a closed grid near the model's predicted extent.
+    if not xs or not ys:
+        for threshold in (180, 220):
+            alt = np.asarray(image.convert("L")) < threshold
+            axes = []
+            for axis, kind in enumerate(("table column", "table row")):
+                tracks = _tracks(items, kind, axis)
+                cuts = _rules(alt, axis, tracks, closed=True)
+                if not cuts:
+                    break
+                axes.append(cuts)
+            if len(axes) == 2:
+                xs, ys = axes
+                mask = alt
+                break
     result = list(items)
     if xs:
         result = [i for i in result if i[0] != "table column"]
@@ -464,6 +490,26 @@ def analyze(path, root, *, max_pages=5, max_tables=10, cropped=False, ocr_lang=N
                         f"page {index + 1}: insufficient structure"
                     )
                     continue
+                if (
+                    origin != "pdf"
+                    and ocr_lang
+                    and "kor" in ocr_lang.split("+")
+                    and all(rules.values())
+                ):
+                    folder = Path(root) / "languages/korean"
+                    if (folder / "rec.onnx").exists():
+                        from parsing_agent.cell_ocr import enrich
+
+                        try:
+                            enrich(table, crop, folder)
+                        except Exception as exc:  # noqa: BLE001 - optional native backend
+                            report["warnings"].append(
+                                f"page {index + 1}: cell OCR unavailable ({type(exc).__name__})"
+                            )
+                        else:
+                            origin = (
+                                "tesseract+ppocr" if origin == "tesseract" else "ppocr"
+                            )
                 if not rules["columns"]:
                     _join_unit_header(table)
                 for cell in table["cells"]:
@@ -489,6 +535,7 @@ def main():
     parser.add_argument("input", nargs="?", type=Path)
     parser.add_argument("--models", type=Path, required=True)
     parser.add_argument("--download", action="store_true")
+    parser.add_argument("--download-korean", action="store_true")
     parser.add_argument("--cropped", action="store_true")
     parser.add_argument("--ocr-lang")
     parser.add_argument("--max-pages", type=int, default=5)
@@ -497,6 +544,10 @@ def main():
     args = parser.parse_args()
     if args.download:
         download(args.models)
+    if args.download_korean:
+        from parsing_agent.cell_ocr import download as download_korean
+
+        download_korean(args.models)
     if args.input:
         report = analyze(
             args.input,
@@ -511,7 +562,7 @@ def main():
             if args.html
             else json.dumps(report, ensure_ascii=False, indent=2)
         )
-    elif not args.download:
+    elif not args.download and not args.download_korean:
         parser.error("Supply an input or --download")
 
 
