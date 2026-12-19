@@ -632,7 +632,15 @@ def _analyze_page_chunk(
             # Borderless tables: run only on pages passing O(L) multi-column row pre-check.
             ruled_bboxes = [t.bbox for t in ruled_tables]
             borderless_tables: list[BorderlessTable] = []
-            if _page_may_have_borderless_table(cached_blocks, ruled_bboxes):
+            if not ruled_bboxes and "not seasonally adjusted" in page_text.lower():
+                from parsing_agent.monthly_tables import recover_monthly
+
+                monthly = recover_monthly(cached_blocks, page_num)
+                if monthly:
+                    borderless_tables.append(monthly)
+            if not borderless_tables and _page_may_have_borderless_table(
+                cached_blocks, ruled_bboxes
+            ):
                 exclude_rects = [fitz.Rect(b) for b in ruled_bboxes]
                 borderless_tables = detect_borderless_tables(page, exclude_rects=exclude_rects)
 

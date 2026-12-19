@@ -33,6 +33,7 @@ class BorderlessTable:
     page_number: int
     bbox: tuple[float, float, float, float]
     rows: list[list[str]]
+    monthly: bool = False
 
 
 @dataclass(frozen=True)

@@ -896,7 +896,18 @@ class LayoutFirstPdfParserAdapter(ParserAdapter):
                             "ended_near_bottom": rect.y1 >= page.rect.y1 - page.rect.height * 0.15,
                         }
 
-                for borderless_table in detect_borderless_tables(page, exclude_rects=structured_table_rects):
+                monthly_tables = (
+                    [
+                        bt
+                        for bt in context.get_page_borderless_tables(page_index)
+                        if bt.monthly
+                    ]
+                    if context and not structured_table_rects
+                    else []
+                )
+                for borderless_table in monthly_tables or detect_borderless_tables(
+                    page, exclude_rects=structured_table_rects
+                ):
                     bt_rect = fitz.Rect(borderless_table.bbox)
                     bt_rows = borderless_table.rows
                     bt_col_count = max((len(row) for row in bt_rows), default=0)
@@ -918,10 +929,17 @@ class LayoutFirstPdfParserAdapter(ParserAdapter):
                     bt_region: dict[str, object] = {
                         "table_id": f"p{page_index}-t{page_table_index}",
                         "page": page_index,
-                        "bbox": [float(bt_rect.x0), float(bt_rect.y0), float(bt_rect.x1), float(bt_rect.y1)],
+                        "bbox": [
+                            float(bt_rect.x0),
+                            float(bt_rect.y0),
+                            float(bt_rect.x1),
+                            float(bt_rect.y1),
+                        ],
                         "row_count": len(bt_rows),
                         "col_count": bt_col_count,
-                        "extraction_mode": "borderless",
+                        "extraction_mode": "monthly"
+                        if borderless_table.monthly
+                        else "borderless",
                     }
                     table_regions.append(bt_region)
                     page_table_regions.append(bt_region)
@@ -1689,7 +1707,12 @@ class FastPdfParserAdapter(ParserAdapter):
                     "table_id": f"p{page_index}-t{page_table_index}",
                     "page": page_index,
                     "pages": [page_index],
-                    "bbox": [float(bt_rect.x0), float(bt_rect.y0), float(bt_rect.x1), float(bt_rect.y1)],
+                    "bbox": [
+                        float(bt_rect.x0),
+                        float(bt_rect.y0),
+                        float(bt_rect.x1),
+                        float(bt_rect.y1),
+                    ],
                     "rows": bt.rows,
                     "raw_rows": bt.rows,
                     "cells": [],
@@ -1697,7 +1720,7 @@ class FastPdfParserAdapter(ParserAdapter):
                     "col_count": col_cnt,
                     "has_spanning_cells": False,
                     "label": None,
-                    "extraction_mode": "borderless",
+                    "extraction_mode": "monthly" if bt.monthly else "borderless",
                 }
                 elements.append((bt_rect.y0, bt_rect.x0, bt_rect.y1, bt_rect.x1, "table", bt_payload))
                 table_regions.append(
@@ -1707,7 +1730,7 @@ class FastPdfParserAdapter(ParserAdapter):
                         "bbox": bt_payload["bbox"],
                         "row_count": len(bt.rows),
                         "col_count": col_cnt,
-                        "extraction_mode": "borderless",
+                        "extraction_mode": "monthly" if bt.monthly else "borderless",
                     }
                 )
 

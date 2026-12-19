@@ -1262,6 +1262,32 @@ class DeterministicEvaluator(CandidateEvaluator):
         if _is_pdf_source(source):
             structure_retention = _calculate_pdf_structure_retention(source_text, candidate_text)
             table_preservation = _calculate_pdf_table_preservation(source_text, candidate_text)
+            # A label-count heuristic mistakes dotted row leaders for many separate tables.
+            # Only use exact bindings when every page contains one recovered monthly grid.
+            if (
+                "not seasonally adjusted" in source_text.lower()
+                and source.path.is_file()
+            ):
+                from parsing_agent.monthly_tables import (
+                    monthly_evidence,
+                    monthly_matches,
+                )
+                from parsing_agent.pdf_context import cached_pdf_context
+                from parsing_agent.table_metrics import _extract_candidate_grids
+
+                context = cached_pdf_context(source.path)
+                if context:
+                    monthly, unresolved = monthly_evidence(context)
+                    if (
+                        monthly
+                        and len(monthly) == context.page_count
+                        and not unresolved
+                    ):
+                        grids = _extract_candidate_grids(candidate_text)
+                        if len(grids) == len(monthly) and monthly_matches(
+                            monthly, grids
+                        ):
+                            table_preservation = 1.0
         elif structured:
             content_candidate = strip_markdown_decorations(candidate_text)
             structure_retention = _structured_structure_retention(source_text, content_candidate)

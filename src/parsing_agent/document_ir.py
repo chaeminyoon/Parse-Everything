@@ -29,6 +29,9 @@ def _extract_header_numeric_pairs(
 ) -> list[dict[str, Any]]:
     pairs: list[dict[str, Any]] = []
     financial = period_header(headers)
+    monthly = len(headers) >= 5 and all(
+        re.match(r"(?:Not )?seasonally adjusted / ", h, re.I) for h in headers[1:]
+    )
     sections = (
         {path["row"] - 1: path["section"] for path in section_paths([headers, *rows])}
         if financial
@@ -37,6 +40,8 @@ def _extract_header_numeric_pairs(
     for r_idx, row in enumerate(rows):
         row_label = str(row[0]).strip() if row else ""
         for c_idx, cell in enumerate(row):
+            if monthly and c_idx == 0:
+                continue  # Ages in group names are not observations.
             cell_str = str(cell or "").strip()
             if not cell_str:
                 continue

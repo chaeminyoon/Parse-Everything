@@ -336,12 +336,17 @@ def evaluate_verification_and_hitl_decision(
         source_text = ""
     candidate_text = candidate.content or ""
 
+    monthly, unresolved = [], []
     pages: list[int] = []
     if reference_grids is None and is_pdf_source(source) and source.path.exists():
         try:
             from parsing_agent.pdf_context import get_pdf_context
 
             ctx = get_pdf_context(source.path)
+            if "not seasonally adjusted" in source_text.lower():
+                from parsing_agent.monthly_tables import monthly_evidence
+
+                monthly, unresolved = monthly_evidence(ctx)
             tables = ctx.get_ruled_tables(
                 max_pages=getattr(config, "table_cell_metric_max_pages", None)
             )
@@ -408,6 +413,23 @@ def evaluate_verification_and_hitl_decision(
                 high_severity_hits += 1
             elif severity == "warning":
                 medium_severity_hits += 1
+
+    if monthly or unresolved:
+        from parsing_agent.monthly_tables import monthly_matches
+        from parsing_agent.table_metrics import _extract_candidate_grids
+
+        ok = not unresolved and monthly_matches(
+            monthly, _extract_candidate_grids(candidate_text)
+        )
+        _add_check(
+            "monthly_table_bindings",
+            ok,
+            int(ok),
+            1,
+            "critical",
+            "monthly_table_mismatch",
+            "Check seasonal adjustment, dates and every row against PDF coordinates.",
+        )
 
     # 1. Core quality gate
     _add_check(

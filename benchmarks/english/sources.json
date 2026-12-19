@@ -1,0 +1,38 @@
+{
+  "bls": {
+    "url": "https://www.bls.gov/news.release/archives/empsit_01052024",
+    "page": 14,
+    "counts": [
+      441,
+      540,
+      234,
+      216
+    ],
+    "htm": "03f6989c9f2e874f40fa83eec3d3632e8702500367e39448ca43c91f48a9bdac",
+    "pdf": "c7e3fbd10ec0bf2e7b57d697d3e6adfb9eee7320acf2aef17adedcc5bb45a6e6"
+  },
+  "july": {
+    "url": "https://www.bls.gov/news.release/archives/empsit_07052024",
+    "page": 12,
+    "counts": [
+      441,
+      540,
+      234,
+      216
+    ],
+    "htm": "741127f51b82032563c0344a274e048dbbcab8d136904be6f4e810f76ff69b51",
+    "pdf": "e2794dba1ce4d3e6902be4e30d552a152c7f6c5db11398f5cd19ddece9e26eef"
+  },
+  "april": {
+    "url": "https://www.bls.gov/news.release/archives/empsit_04042025",
+    "page": 11,
+    "counts": [
+      441,
+      540,
+      234,
+      216
+    ],
+    "htm": "8013d0a806113e475e75d51eae86e58b72a566d7f1360786277886dcf506dbf6",
+    "pdf": "4ffb02ac2b28fc1056625c6fd7c1575fd5ff464950acb55d4532b84643c27872"
+  }
+}
