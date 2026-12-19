@@ -207,6 +207,18 @@ def _alternate_candidate_contents(
     return [content for content in results if content]
 
 
+def _page_index(lines):
+    pages = {}
+    number = None
+    for index, line in enumerate(lines):
+        marker = re.fullmatch(r"<!--\s*page\s+(\d+)\s*-->", line.strip())
+        if marker:
+            number = int(marker[1])
+        if number is not None:
+            pages[index] = number
+    return pages
+
+
 def fuse_tables_from_alternate(
     source: DocumentSource,
     content: str,
@@ -229,17 +241,23 @@ def fuse_tables_from_alternate(
 
             context = cached_pdf_context(source.path)
             if context:
-                for table in context.get_ruled_tables(max_pages=40):
+                for table in context.get_ruled_tables(max_pages=None):
                     key = tuple(map(tuple, table.normalized_grid))
                     mapped.setdefault(key, set()).add(table.page_number)
     if not reference_grids:
         return content
     current_lines = content.splitlines()
     current_blocks = _candidate_table_blocks(content)
+    locations = _page_index(current_lines)
     pending = []
     for reference in reference_grids:
+        scope = mapped.get(tuple(map(tuple, reference)))
+        if scope and locations and len(scope) > 1:
+            continue  # Identical grids on several pages cannot be uniquely assigned.
         score, pick = -1.0, None
-        for index, (grid, _, _) in enumerate(current_blocks):
+        for index, (grid, start, _) in enumerate(current_blocks):
+            if scope and locations and locations.get(start) not in scope:
+                continue
             value = teds_lite(reference, grid)
             if value > score:
                 score, pick = value, index
@@ -272,9 +290,12 @@ def fuse_tables_from_alternate(
     # 모든 대체 후보의 표 블록을 하나의 풀로 합친다 — docling·layout-first 등
     # 어느 엔진의 표든 그리드 심판 앞에서는 동등한 후보다.
     pooled_blocks: list[tuple[Grid, list[str], int, int]] = []
+    alternate_pages = []
     for alternate in alternate_contents:
         alternate_lines = alternate.splitlines()
+        origin = _page_index(alternate_lines)
         for grid, start, end in _candidate_table_blocks(alternate):
+            alternate_pages.append(origin.get(start))
             pooled_blocks.append((grid, alternate_lines, start, end))
     if not pooled_blocks:
         return content
@@ -285,10 +306,12 @@ def fuse_tables_from_alternate(
     insertions: dict[int, list[list[str]]] = {}  # 후보 줄 인덱스 뒤 → 블록들
     used_alternates: set[int] = set()
     for reference, current_score, current_pick in pending:
+        scope = mapped.get(tuple(map(tuple, reference)))
         alternate_scored = [
             (teds_lite(reference, grid), pool_index)
             for pool_index, (grid, _, _, _) in enumerate(pooled_blocks)
             if pool_index not in used_alternates
+            and (not scope or not locations or alternate_pages[pool_index] in scope)
         ]
         if not alternate_scored:
             continue
@@ -309,6 +332,8 @@ def fuse_tables_from_alternate(
             # 현재 후보가 이 표를 통째로 잃었다 — 가장 큰 승리 케이스.
             # 대체 후보에서 표 직전 문맥 줄을 앵커로 삼아 같은 위치에 삽입한다.
             anchor = _insertion_anchor(alt_lines, alt_start, current_index)
+            if scope and locations and locations.get(anchor) not in scope:
+                continue
             insertions.setdefault(anchor, []).append(new_block)
         used_alternates.add(alternate_pick)
 

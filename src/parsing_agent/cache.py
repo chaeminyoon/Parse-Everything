@@ -28,7 +28,7 @@ from parsing_agent.models import (
 from parsing_agent.revisions import synchronize
 from parsing_agent.reporting import write_workflow_artifacts
 
-_CACHE_SCHEMA_VERSION = "v5"  # Selective table fusion.
+_CACHE_SCHEMA_VERSION = "v6"  # All-page verification and geometry-based reading order.
 
 
 def compute_document_cache_key(input_path: Path, config: WorkflowConfig) -> str:

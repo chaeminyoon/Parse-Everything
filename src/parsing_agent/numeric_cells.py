@@ -7,7 +7,7 @@ import re
 from parsing_agent.table_metrics import Grid
 
 _NUMBER = re.compile(
-    r"([+−-]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?)\s*([%a-zA-Z°℃㎡㎥/²³]*)"
+    r"([+−-]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?)\s*([%a-zA-Z°℃㎡㎥㎢가-힣/²³]*)"
 )
 
 
@@ -77,3 +77,30 @@ def confirms_corrections(conflicts: list[dict], text: str) -> bool:
         if len(matches) != 1 or quantity(matches[0][1]) != quantity(item["expected"]):
             return False
     return True
+
+
+def binding_metrics(reference, candidate):
+    """Strict row, header and quantity agreement. Report unmatched cells explicitly."""
+    targets = _index(candidate)
+    total = correct = missing = ambiguous = 0
+    for key, entries in _index(reference).items():
+        for _, value in entries:
+            expected = quantity(value)
+            if expected is None:
+                continue
+            total += 1
+            matches = targets.get(key, [])
+            if len(entries) != 1 or len(matches) > 1:
+                ambiguous += 1
+            elif not matches:
+                missing += 1
+            elif quantity(matches[0][1]) == expected:
+                correct += 1
+    return dict(
+        total=total,
+        correct=correct,
+        missing=missing,
+        ambiguous=ambiguous,
+        mismatched=total - correct - missing - ambiguous,
+        recall=correct / total if total else None,
+    )

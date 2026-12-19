@@ -27,7 +27,7 @@ def _normalize_cell(text: str | None) -> str:
     return _WS_RE.sub(" ", (text or "").strip()).lower()
 
 
-def extract_pdf_table_grids(pdf_path, *, max_pages: int = 40) -> list[Grid]:
+def extract_pdf_table_grids(pdf_path, *, max_pages: int | None = None) -> list[Grid]:
     """PDF에서 괘선 기반 표 그리드를 추출한다. 표가 없으면 빈 목록."""
     try:
         from parsing_agent.pdf_context import get_pdf_context
@@ -86,7 +86,7 @@ def teds_lite(reference: Grid, candidate: Grid) -> float:
     return score / total_cells
 
 
-def extract_reference_grids(pdf_path, *, max_pages: int = 40) -> list[Grid]:
+def extract_reference_grids(pdf_path, *, max_pages: int | None = None) -> list[Grid]:
     """기준 그리드의 단일 진입점 — 괘선 그리드 우선, 없으면 시각 모델 그리드.
 
     괘선 없는 표·그림 표 문서는 find_tables가 빈 목록을 내서 심판 부재가

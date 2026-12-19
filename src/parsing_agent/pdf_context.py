@@ -344,7 +344,9 @@ class PdfDocumentContext:
     def get_page_borderless_tables(self, page_number: int) -> list[BorderlessTable]:
         return list(self._borderless_tables_by_page.get(page_number, ()))
 
-    def get_reference_grids(self, *, max_pages: int = 40) -> list[list[list[str]]]:
+    def get_reference_grids(
+        self, *, max_pages: int | None = None
+    ) -> list[list[list[str]]]:
         grids: list[list[list[str]]] = []
         for tbl in self.get_ruled_tables(max_pages=max_pages):
             if len(tbl.normalized_grid) >= 2 and max(len(r) for r in tbl.normalized_grid) >= 2:

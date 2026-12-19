@@ -65,7 +65,7 @@ def select_problematic_pages(
     # 2. Pages whose ruled tables scored poorly (< 0.80 TEDS-lite) against candidate tables
     if reasons & {"low_table_cell_similarity", "broken_header_numeric_binding", "inconsistent_table_columns"}:
         cand_grids = _extract_candidate_grids(candidate.content)
-        for tbl in ctx.get_ruled_tables(max_pages=40):
+        for tbl in ctx.get_ruled_tables(max_pages=None):
             if len(tbl.normalized_grid) < 2:
                 continue
             best = max((teds_lite_best_offset(tbl.normalized_grid, cg) for cg in cand_grids), default=0.0)
@@ -169,6 +169,45 @@ def _replace_page_sections(content: str, replacements: dict[int, str], *, page_c
     return "".join(rebuilt).strip() + ("\n" if content.endswith("\n") else "")
 
 
+def vision_retry(path, number, config, source_text):
+    """Opt-in raster transcription. Discard uncertain or numerically inconsistent output."""
+    from collections import Counter
+    from tempfile import TemporaryDirectory
+    from parsing_agent.ocr import run_vlm_ocr
+
+    if not config.vision_page_retry or not (
+        config.judge_api_key or config.ocr_vlm_base_url
+    ):
+        return None
+    with TemporaryDirectory() as folder:
+        image = Path(folder) / "page.png"
+        with _FITZ_LOCK, fitz.open(path) as doc:
+            page = doc[number - 1]
+            scale = min(2, 1800 / max(page.rect.width, page.rect.height))
+            page.get_pixmap(matrix=fitz.Matrix(scale, scale), alpha=False).save(
+                str(image)
+            )
+        result = run_vlm_ocr(
+            input_path=image, output_dir=Path(folder), config=config, page_count=1
+        )
+        text = (result.text or "").strip()
+        if (
+            not result.applied
+            or not text
+            or _PAGE_SPLIT_RE.search(text)
+            or result.metadata.get("ocr_illegible_count")
+            or result.metadata.get("ocr_mean_confidence", 0) < 0.9
+        ):
+            return None
+
+        def quantities(value):
+            return Counter(re.findall(r"[+−-]?\d+(?:,\d{3})*(?:\.\d+)?%?", value))
+
+        if quantities(text) != quantities(source_text):
+            return None
+        return text
+
+
 def reparse_problematic_pages(
     source: DocumentSource,
     candidate: ParseCandidate,
@@ -183,8 +222,21 @@ def reparse_problematic_pages(
     replacements: dict[int, str] = {}
     engine_used: str | None = None
 
+    if config.vision_page_retry:
+        for number in page_numbers[: config.page_reparse_max_pages]:
+            if not 1 <= number <= ctx.page_count:
+                continue
+            try:
+                retry = vision_retry(
+                    source.path, number, config, ctx.page_texts[number - 1]
+                )
+            except (RuntimeError, OSError, ValueError):
+                retry = None
+            if retry:
+                replacements[number] = retry
+                engine_used = "vision-page"
     # Engine priority 1: IBM Docling subset PDF conversion (when installed)
-    if docling_available():
+    if not replacements and docling_available():
         adapter = DoclingPdfParserAdapter()
         for page_num in page_numbers:
             cands = adapter.parse(source, config, page_numbers=[page_num])

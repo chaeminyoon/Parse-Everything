@@ -148,8 +148,10 @@ class WorkflowConfig:
     table_cell_metric_enabled: bool = field(
         default_factory=lambda: _env_flag("PARSING_AGENT_TABLE_CELL_METRIC_ENABLED", True)
     )
-    table_cell_metric_max_pages: int = field(
-        default_factory=lambda: int(os.getenv("PARSING_AGENT_TABLE_CELL_METRIC_MAX_PAGES", "40"))
+    table_cell_metric_max_pages: int | None = field(
+        default_factory=lambda: (
+            int(os.getenv("PARSING_AGENT_TABLE_CELL_METRIC_MAX_PAGES", "0")) or None
+        )
     )
     visual_table_recovery_enabled: bool = field(
         default_factory=lambda: _env_flag("PARSING_AGENT_VISUAL_TABLE_RECOVERY_ENABLED", True)
@@ -263,3 +265,7 @@ class WorkflowConfig:
     dynamic_routing: bool = True
     routing_evidence: dict[str, dict[str, list[int]]] = field(default_factory=dict)
     routing_examples: dict = field(default_factory=dict)
+    panel_row_tolerance: float = field(
+        default_factory=lambda: float(os.getenv("PARSING_AGENT_PANEL_TOLERANCE", "7"))
+    )
+    vision_page_retry: bool = False

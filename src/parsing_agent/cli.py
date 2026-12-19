@@ -17,6 +17,11 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--fixed-parser", action="store_true", help="Disable profile-based PDF routing"
     )
+    parser.add_argument(
+        "--vision-page-retry",
+        action="store_true",
+        help="Send only flagged PDF pages to the configured vision provider for a second pass.",
+    )
     parser.add_argument("input_path", nargs="+", help="Path(s) to source document(s).")
     parser.add_argument(
         "--output-dir",
@@ -147,6 +152,7 @@ def main(argv: list[str] | None = None) -> int:
         else (args.ocr or base_config.ocr_enabled or has_image_input)
     )
     config = WorkflowConfig(
+        vision_page_retry=args.vision_page_retry and not args.no_ocr,
         dynamic_routing=not args.fixed_parser and not args.parsers,
         parser_names=args.parsers or base_config.parser_names,
         ocr_enabled=ocr_enabled,

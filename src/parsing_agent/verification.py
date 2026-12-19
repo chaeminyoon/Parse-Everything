@@ -29,7 +29,7 @@ from parsing_agent.models import (
     ParseCandidate,
     load_document_source_text,
 )
-from parsing_agent.numeric_cells import numeric_conflicts
+from parsing_agent.numeric_cells import numeric_conflicts, binding_metrics
 from parsing_agent.revisions import NUMBER_RE as _NUMBER_RE
 from parsing_agent.revisions import normalize_number as _normalize_number
 from parsing_agent.table_metrics import Grid, parse_markdown_table_grid
@@ -339,7 +339,7 @@ def evaluate_verification_and_hitl_decision(
 
             ctx = get_pdf_context(source.path)
             tables = ctx.get_ruled_tables(
-                max_pages=getattr(config, "table_cell_metric_max_pages", 40)
+                max_pages=getattr(config, "table_cell_metric_max_pages", None)
             )
             reference_grids = []
             for tbl in tables:
@@ -640,6 +640,14 @@ def evaluate_verification_and_hitl_decision(
             ),
         )
 
+    if reference_grids is not None:
+        from parsing_agent.table_metrics import _extract_candidate_grids
+
+        invariant_report["numeric_binding"] = binding_metrics(
+            reference_grids, _extract_candidate_grids(candidate_text)
+        )
+        invariant_report["reference_table_count"] = len(reference_grids)
+        invariant_report["reference_table_pages"] = sorted(set(pages))
     if conflicts:
         invariant_report["numeric_conflicts"] = conflicts
         invariant_report["passed"] = False

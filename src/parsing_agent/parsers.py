@@ -1499,6 +1499,24 @@ class FastPdfParserAdapter(ParserAdapter):
             table_rows_for_dedupe: list[list[list[object]]] = []
             page_table_index = 0
 
+            from parsing_agent.panel_layout import recover_panel, split_unit
+
+            page_blocks = ctx.page_blocks[page_index - 1]
+            if not ctx.get_page_ruled_tables(page_index):
+                panel = recover_panel(
+                    page_blocks, page_index, config.panel_row_tolerance
+                )
+                if panel:
+                    if ctx.page_count > 1:
+                        doc_stream.append({"kind": "page_marker", "page": page_index})
+                    doc_stream.extend(panel)
+                    last_table_entry = None
+                    table_regions.extend(
+                        {k: v for k, v in t.items() if k != "rows"}
+                        for t in panel
+                        if t["kind"] == "table"
+                    )
+                    continue
             # 1. Ruled tables from single-pass PdfDocumentContext
             for cached_tbl in ctx.get_page_ruled_tables(page_index):
                 rect = fitz.Rect(cached_tbl.bbox)
@@ -1681,6 +1699,16 @@ class FastPdfParserAdapter(ParserAdapter):
                         )
                     )
 
+            for element in list(elements):
+                if element[4] != "table":
+                    continue
+                payload = element[5]
+                split = split_unit(payload["rows"], page_blocks, payload["bbox"])
+                if split:
+                    unit, payload["rows"] = split
+                    if not any(e[4] == "text" and unit.text in e[5] for e in elements):
+                        x, y, x1, y1 = unit.bbox
+                        elements.append((y, x, y1, x1, "text", unit.text))
             ordered = _order_page_elements(
                 elements,
                 page_width=profile.width,

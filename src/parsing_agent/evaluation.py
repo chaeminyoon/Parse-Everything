@@ -1241,7 +1241,8 @@ class DeterministicEvaluator(CandidateEvaluator):
     def _reference_table_grids(self, source: DocumentSource) -> list:
         # PDF context already caches by file revision. Never cache by path alone.
         return extract_reference_grids(
-            source.path, max_pages=getattr(self._config, "table_cell_metric_max_pages", 40)
+            source.path,
+            max_pages=getattr(self._config, "table_cell_metric_max_pages", None),
         )
 
     def evaluate(self, source: DocumentSource, candidate: ParseCandidate) -> EvaluationMetrics:
