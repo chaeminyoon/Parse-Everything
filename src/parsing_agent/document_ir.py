@@ -85,6 +85,9 @@ class IRTable:
     header_numeric_pairs: list[dict[str, Any]] = field(default_factory=list)
 
     period_columns: list[dict[str, Any]] = field(default_factory=list)
+    source_cells: list[dict[str, Any]] = field(default_factory=list)
+    unit_caption: str = ""
+    table_operations: list[str] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -103,6 +106,9 @@ class IRTable:
                 else {}
             ),
             "header_numeric_pairs": list(self.header_numeric_pairs),
+            **({"source_cells": self.source_cells} if self.source_cells else {}),
+            **({"unit_caption": self.unit_caption} if self.unit_caption else {}),
+            **({"table_operations": self.table_operations} if self.table_operations else {}),
         }
 
 
@@ -347,6 +353,9 @@ def build_document_ir(
                 col_count=int(item.get("col_count") or len(headers)),
                 has_spanning_cells=bool(item.get("has_spanning_cells")),
                 period_columns=list(item.get("period_columns") or []),
+                source_cells=list(item.get("source_cells") or []),
+                unit_caption=str(item.get("unit_caption") or ""),
+                table_operations=list(item.get("table_operations") or []),
                 header_numeric_pairs=_extract_header_numeric_pairs(headers, rows),
             )
             tables.append(ir_table)

@@ -217,6 +217,7 @@ class CachedPdfTable:
     normalized_grid: list[list[str]]
     label_text: str | None = None
     label_number: str | None = None
+    row_major: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -582,6 +583,7 @@ def _analyze_page_chunk(
                                 row_count=ft.row_count,
                                 col_count=ft.col_count,
                                 cells=ft.cells,
+                                row_major=True,
                                 has_spanning_cells=ft.has_spanning_cells,
                                 normalized_grid=ft.normalized_grid,
                                 label_text=label_parts[0] if label_parts else None,

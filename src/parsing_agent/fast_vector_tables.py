@@ -12,7 +12,7 @@ or spans crossing unmerged walls), callers can safely fall back to ``page.find_t
 from __future__ import annotations
 
 from bisect import bisect_right
-from collections import deque
+from collections import Counter, deque
 from dataclasses import dataclass
 import re
 from typing import Any
@@ -155,6 +155,52 @@ def _cluster_coords(values: list[float], tol: float = _SNAP_TOL) -> list[float]:
     return clusters
 
 
+def _implicit_rules(horizontal, vertical):
+    """Recover missing internal rules from repeated, abutting vertical strokes.
+
+    A run needs four distinct walls shared by adjacent bands and at least
+    two missing boundaries. A partial horizontal rule is evidence of a
+    deliberate span and must never be extended. Keep separate frames apart.
+    """
+    if len(vertical) < 12:
+        return []
+    bands = {}
+    for x, top, bottom in vertical:
+        # Quantize only for matching. PDF coordinates are points.
+        if bottom - top >= 9:
+            bands.setdefault((round(top, 1), round(bottom, 1)), set()).add(round(x, 1))
+    starts = {}
+    for (top, bottom), xs in bands.items():
+        if len(xs) >= 4:
+            starts.setdefault(top, []).append((bottom, xs))
+    # Bound a proposed rule by an existing continuous horizontal footprint.
+    # Two side-by-side tables can share all their y coordinates.
+    strokes = {}
+    for y, left, right in horizontal:
+        strokes.setdefault(round(y), []).append((left, right))
+    frames = [interval for row in strokes.values() for interval in _merge_intervals(row)]
+    rules = []
+    for top, following in starts.items():
+        for bottom, walls in following:
+            for end, next_walls in starts.get(bottom, ()):
+                shared = sorted(walls & next_walls)
+                if len(shared) < 4 or shared[-1] - shared[0] < 90:
+                    continue
+                left, right = shared[0], shared[-1]
+                if not any(x0 <= left + _SNAP_TOL and x1 >= right - _SNAP_TOL
+                           for x0, x1 in frames):
+                    continue
+                if any(abs(y - bottom) <= _SNAP_TOL and x1 > left and x0 < right
+                       for y, x0, x1 in horizontal):
+                    continue
+                rules.append((top, bottom, end, left, right))
+    # Require a chain of three or more rows with aligned outer boundaries.
+    heads = {(a, b, l, r) for a, b, _, l, r in rules}
+    tails = {(b, c, l, r) for _, b, c, l, r in rules}
+    return sorted({(b, l, r) for a, b, c, l, r in rules
+                   if (a, b, l, r) in tails or (b, c, l, r) in heads})
+
+
 def _cluster_segments_into_tables(
     h_segs: list[tuple[float, float, float]],
     v_segs: list[tuple[float, float, float]],
@@ -287,6 +333,40 @@ def extract_fast_vector_tables(
         # Could be horizontal-only ruled table (e.g. booktabs) -> fall back if >= 3 h_segs
         return [], len(h_segs) < 3
 
+    original, reliable = _extract_grid(page_dict, h_segs, v_segs, page)
+    # Preserve the existing fallback when no vector grid was trustworthy.
+    if not original:
+        return original, reliable
+    inferred = _implicit_rules(h_segs, v_segs)
+    if not inferred:
+        return original, reliable
+    walls = {}
+    for x, top, bottom in v_segs:
+        walls.setdefault(x, []).append((top, bottom))
+    joined = [(x, a, b) for x, intervals in walls.items()
+              for a, b in _merge_intervals(intervals, gap=0.1)]
+    candidate, _ = _extract_grid(page_dict, h_segs + inferred, joined, page)
+    if (_numeric_cells(original) < _numeric_cells(candidate)
+            and all(any(_covers(old.bbox, new.bbox) for new in candidate) for old in original)):
+        return candidate, True
+    return original, reliable
+
+
+def _covers(old, new):
+    return (new[0] <= old[0] + _SNAP_TOL and new[1] <= old[1] + _SNAP_TOL
+            and new[2] >= old[2] - _SNAP_TOL and new[3] >= old[3] - _SNAP_TOL)
+
+
+def _numeric_cells(tables):
+    """Count standalone numbers with multiplicity, signs and grouping punctuation."""
+    return Counter(
+        re.sub(r"\s+", "", str(value))
+        for table in tables for row in table.rows for value in row
+        if value and re.fullmatch(r"[△▲+−(\-]?\s*\d[\d,.]*(?:%|\))?", str(value).strip())
+    )
+
+
+def _extract_grid(page_dict, h_segs, v_segs, page):
     clusters = _cluster_segments_into_tables(h_segs, v_segs)
     if not clusters:
         return [], False

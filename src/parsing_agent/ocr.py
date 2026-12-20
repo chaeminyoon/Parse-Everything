@@ -21,6 +21,7 @@ from urllib import request
 from parsing_agent.config import WorkflowConfig
 from parsing_agent.filetype import is_image, is_pdf
 from parsing_agent.llm_usage import record_llm_call
+from parsing_agent.table_relations import repair_markdown
 
 SUPPORTED_OCR_PROVIDERS = frozenset({"auto", "apple-vision", "tesseract", "surya", "vlm"})
 
@@ -1239,6 +1240,7 @@ def run_vlm_ocr(
         raw_text = _extract_vlm_output_text(response_payload)
         parsed = _parse_vlm_ocr_json(raw_text)
         markdown = _normalize_text(str(parsed.get("markdown") or ""))
+        markdown, table_ops = repair_markdown(markdown)
         confidence = parsed.get("confidence")
         mean_conf = max(0.0, min(1.0, float(confidence))) if isinstance(confidence, (int, float)) else 0.75
         illegible_count = int(parsed.get("illegible_count") or markdown.lower().count("[illegible]"))
@@ -1251,6 +1253,7 @@ def run_vlm_ocr(
         metadata = {
             "applied": bool(markdown.strip()),
             "provider": "vlm",
+            **({"table_operations": table_ops} if table_ops else {}),
             "model": model,
             "elapsed_ms": elapsed_ms,
             "input_text_characters": len(extracted_text or ""),

@@ -22,6 +22,7 @@ try:
 except ImportError:  # pragma: no cover - optional dependency guard
     opendataloader_pdf = None
 
+from parsing_agent.table_relations import physical_cells, project
 from parsing_agent.period_columns import (
     matching_grid,
     period_header,
@@ -1663,6 +1664,7 @@ class FastPdfParserAdapter(ParserAdapter):
                     "bbox": [float(rect.x0), float(rect.y0), float(rect.x1), float(rect.y1)],
                     "rows": normalized_rows,
                     "raw_rows": cached_tbl.rows,
+                    "source_cells": physical_cells(cached_tbl),
                     "cells": cached_tbl.cells,
                     "raw_row_count": cached_tbl.row_count,
                     "col_count": col_cnt,
@@ -1876,6 +1878,21 @@ class FastPdfParserAdapter(ParserAdapter):
                 if element[4] != "table":
                     continue
                 payload = element[5]
+                if config.layout_first_table_format.lower() == "markdown" and "period_columns" not in payload:
+                    # A full-width unit band can be folded into a multi-level
+                    # header by flattening. Try the original grid first.
+                    raw = payload["raw_rows"]
+                    relation = project(payload["rows"])
+                    if raw and any("단위" in str(v) or "unit" in str(v).lower() for v in raw[0]):
+                        original = project([[_clean_cell(v) for v in r] for r in raw])
+                        if original.caption:
+                            relation = original
+                    if relation.operations:
+                        payload["rows"] = relation.rows
+                        payload["col_count"] = len(relation.rows[0])
+                        payload["table_operations"] = list(relation.operations)
+                        payload["unit_caption"] = relation.caption
+                        continue
                 split = split_unit(payload["rows"], page_blocks, payload["bbox"])
                 if split:
                     unit, payload["rows"] = split
@@ -1910,6 +1927,8 @@ class FastPdfParserAdapter(ParserAdapter):
                     and kind == "table"
                     and isinstance(payload, dict)
                     and last_table_entry is not None
+                    and not payload.get("table_operations")
+                    and not last_table_entry.get("table_operations")
                     and "period_columns" not in last_table_entry
                     and "period_columns" not in payload
                     and config.layout_first_merge_multipage_tables
@@ -1927,6 +1946,7 @@ class FastPdfParserAdapter(ParserAdapter):
                     if is_repeated_header or not payload["has_spanning_cells"]:
                         rows_to_append = new_rows[1:] if is_repeated_header else new_rows
                         last_table_entry["rows"].extend(rows_to_append)
+                        last_table_entry.setdefault("source_cells", []).extend(payload.get("source_cells", []))
                         last_table_entry["pages"].append(page_index)
                         stitched_table_count += 1
                         continue
@@ -1997,11 +2017,14 @@ class FastPdfParserAdapter(ParserAdapter):
                 else:
                     rendered = _rows_to_markdown(rows)
                 if rendered:
+                    if entry.get("unit_caption"):
+                        content_parts.append(entry["unit_caption"])
                     content_parts.append(rendered)
                     ir_elements.append(
                         {
                             "kind": "table",
                             "table_id": entry["table_id"],
+                            **{k: entry[k] for k in ("source_cells", "unit_caption", "table_operations") if entry.get(k)},
                             **(
                                 {
                                     "period_columns": entry["period_columns"],
