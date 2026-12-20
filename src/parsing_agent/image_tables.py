@@ -445,10 +445,22 @@ def _regions(image, root, cropped):
     return sorted(result, key=lambda t: (t[2][1], t[2][0]))
 
 
-def analyze(path, root, *, max_pages=5, max_tables=10, cropped=False, ocr_lang=None, pages=None):
+def analyze(
+    path,
+    root,
+    *,
+    max_pages=5,
+    max_tables=10,
+    cropped=False,
+    ocr_lang=None,
+    pages=None,
+    recover=False,
+):
     """Detect in rendered pixels, then assign PDF words or optional local OCR tokens."""
     import fitz
     from PIL import Image
+
+    from parsing_agent.region_routing import table_route
 
     if max_pages < 1 or max_tables < 1:
         raise ValueError("Positive page and table limits required")
@@ -476,13 +488,25 @@ def analyze(path, root, *, max_pages=5, max_tables=10, cropped=False, ocr_lang=N
                 for w in page.get_text("words", sort=True)
             ]
             english = Path(root) / "languages/english"
-            enhanced = (
-                not native and ocr_lang == "eng" and (english / "rec.onnx").exists()
-            )
-            if enhanced and not cropped:
+            english_ready = ocr_lang == "eng" and (english / "rec.onnx").exists()
+            if (
+                english_ready
+                and not cropped
+                and (
+                    not native
+                    or any(
+                        fitz.Rect(info["bbox"]).get_area() >= rect.get_area() * 0.1
+                        for info in page.get_image_info()
+                    )
+                )
+            ):
                 from parsing_agent.english_cells import regions
 
-                candidates = regions(image, root, _predict)
+                candidates = (
+                    regions(image, root, _predict, recover=True)
+                    if recover
+                    else regions(image, root, _predict)
+                )
             else:
                 candidates = [(*r, None) for r in _regions(image, root, cropped)]
             for kind, score, box, axes in candidates:
@@ -490,6 +514,16 @@ def analyze(path, root, *, max_pages=5, max_tables=10, cropped=False, ocr_lang=N
                     report["warnings"].append("table_limit")
                     return report
                 attempted += 1
+                # A caption outside the detection must not disable cell recognition.
+                # Test before padding, in the same pixel frame as the detector.
+                inside = []
+                for rect_word, token in native:
+                    u = (rect_word.x0 + rect_word.x1) * sx / 2
+                    v = (rect_word.y0 + rect_word.y1) * sy / 2
+                    if box[0] <= u < box[2] and box[1] <= v < box[3]:
+                        inside.append((u, v, token))
+                route = table_route(inside, ocr_lang, english_ready)
+                enhanced = route.backend == "english_cells"
                 rotated = enhanced and kind == "table rotated"
                 if kind != "table" and not rotated:
                     report["warnings"].append(
@@ -522,13 +556,9 @@ def analyze(path, root, *, max_pages=5, max_tables=10, cropped=False, ocr_lang=N
                 if rotated:
                     crop = crop.transpose(Image.Transpose.ROTATE_270)
                 predictions = _predict(crop, root, "model")
-                words = []
-                for b, token in native:
-                    u, v = (b.x0 + b.x1) * sx / 2 - x, (b.y0 + b.y1) * sy / 2 - y
-                    if 0 <= u < crop.width and 0 <= v < crop.height:
-                        words.append((u, v, token))
+                words = [(u - x, v - y, token) for u, v, token in inside]
                 origin = "pdf" if words else "none"
-                if not words and ocr_lang:
+                if route.backend in {"english_cells", "tesseract"}:
                     try:
                         words = _ocr(crop, ocr_lang)
                         origin = "tesseract"
@@ -615,6 +645,7 @@ def analyze(path, root, *, max_pages=5, max_tables=10, cropped=False, ocr_lang=N
                     bbox=[round(v / (sx, sy)[i % 2], 2) for i, v in enumerate(box)],
                     detection_score=score,
                     text_source=origin,
+                    route=route.trace(),
                     page_size=[rect.width, rect.height],
                 )
                 report["tables"].append(table)
@@ -628,6 +659,7 @@ def main():
     parser.add_argument("--download", action="store_true")
     parser.add_argument("--download-english", action="store_true")
     parser.add_argument("--download-korean", action="store_true")
+    parser.add_argument("--recover-tables", action="store_true")
     parser.add_argument("--cropped", action="store_true")
     parser.add_argument("--ocr-lang")
     parser.add_argument("--max-pages", type=int, default=5)

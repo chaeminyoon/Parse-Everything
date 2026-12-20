@@ -22,6 +22,8 @@ try:
 except ImportError:  # pragma: no cover - optional dependency guard
     opendataloader_pdf = None
 
+from parsing_agent.table_relations import physical_cells, project
+from parsing_agent.pdf_ocr import corrected_blocks, corrected_table
 from parsing_agent.period_columns import (
     matching_grid,
     period_header,
@@ -45,6 +47,7 @@ from parsing_agent.format_parsers import (
 from parsing_agent.contact_structure import restore_links
 from parsing_agent.interfaces import ParserAdapter
 from parsing_agent.models import DocumentSource, ParseCandidate
+from parsing_agent.page_layout import gutters, margin_notes, order_bands
 from parsing_agent.pdf_context import _FITZ_LOCK, cached_pdf_context, get_pdf_context
 from parsing_agent.textutil import (
     clean_table_cell as _clean_cell,
@@ -1156,6 +1159,8 @@ def _flatten_merged_table_rows(
     cells: list[object],
     row_count: int,
     col_count: int,
+    *,
+    header_paths: list[list[str]] | None = None,
 ) -> list[list[str]]:
     """Normalize merged cells and multi-row headers into clean rectangular rows.
 
@@ -1232,7 +1237,7 @@ def _flatten_merged_table_rows(
                     for cc in range(c0, min(c0 + cspan, col_count)):
                         if (rr, cc) != (0, 0):
                             grid[rr][cc] = ""
-            elif r0 == 0 and cspan > 1 and cspan <= 6 and len(anchor_val) <= 80:
+            elif r0 < 7 and cspan > 1 and cspan <= 6 and len(anchor_val) <= 80:
                 for rr in range(r0, min(r0 + rspan, len(grid))):
                     for cc in range(c0, min(c0 + cspan, col_count)):
                         if not grid[rr][cc]:
@@ -1242,14 +1247,16 @@ def _flatten_merged_table_rows(
                     if not grid[rr][c0]:
                         grid[rr][c0] = anchor_val
 
-    # Follow explicit horizontal groups through up to three header tiers.
+    # Follow verified header groups. Bound traversal on large forms.
     depth = 1
-    for level in range(min(2, len(grid) - 2)):
+    for level in range(min(7, len(grid) - 2)):
         groups = [
             (c, span[1])
             for (r, c), span in spans.items()
             if r == level and span and 1 < span[1] <= 6
         ]
+        if level >= 2 and not groups:
+            break
         parent, child = grid[level], grid[level + 1]
         if not groups and (level or not any(not cell for cell in parent[1:])):
             break
@@ -1287,6 +1294,11 @@ def _flatten_merged_table_rows(
                 if not parent[c] and len(parent[c - 1]) <= 80:
                     parent[c] = parent[c - 1]
         depth += 1
+    if header_paths is not None:
+        header_paths.extend(
+            list(dict.fromkeys(v for v in column if v))
+            for column in zip(*grid[:depth], strict=True)
+        )
     if depth > 1:
         header = [
             " / ".join(dict.fromkeys(v for v in column if v))
@@ -1630,6 +1642,12 @@ class FastPdfParserAdapter(ParserAdapter):
         borderless_table_count = 0
         stitched_table_count = 0
         multicolumn_pages: list[int] = []
+        from parsing_agent import learned_layout
+
+        layout_pages = learned_layout.load(source.path, config.learned_layout_dir)
+        ranked_pages = []
+        separated_notes = []
+        region_trace = []
         heavy_pages: list[int] = list(ctx.heavy_page_numbers)
         prev_heading_level = 0
 
@@ -1651,8 +1669,13 @@ class FastPdfParserAdapter(ParserAdapter):
 
             from parsing_agent.panel_layout import recover_panel, split_unit
 
-            page_blocks = ctx.page_blocks[page_index - 1]
-            if not ctx.get_page_ruled_tables(page_index):
+            ocr_regions = source.ocr_regions.get(page_index, [])
+            page_blocks = corrected_blocks(ctx.page_blocks[page_index - 1], ocr_regions)
+            for region in ocr_regions:
+                if region["reason"] in {"sparse_image", "uncovered_image", "outlines"}:
+                    x, y, right, bottom = region["bbox"]
+                    elements.append((y, x, bottom, right, "text", region["text"]))
+            if not elements and not ctx.get_page_ruled_tables(page_index):
                 panel = recover_panel(
                     page_blocks, page_index, config.panel_row_tolerance
                 )
@@ -1668,7 +1691,8 @@ class FastPdfParserAdapter(ParserAdapter):
                     )
                     continue
             # 1. Ruled tables from single-pass PdfDocumentContext
-            for cached_tbl in ctx.get_page_ruled_tables(page_index):
+            for raw_table in ctx.get_page_ruled_tables(page_index):
+                cached_tbl = corrected_table(raw_table, ocr_regions)
                 rect = fitz.Rect(cached_tbl.bbox)
                 page_table_index += 1
                 global_table_index += 1
@@ -1677,11 +1701,13 @@ class FastPdfParserAdapter(ParserAdapter):
                     if page_index not in heavy_pages:
                         heavy_pages.append(page_index)
 
+                header_paths: list[list[str]] = []
                 normalized_rows = _flatten_merged_table_rows(
                     cached_tbl.rows,
                     cached_tbl.cells,
                     cached_tbl.row_count,
                     cached_tbl.col_count,
+                    header_paths=header_paths,
                 )
                 if not normalized_rows:
                     continue
@@ -1713,6 +1739,8 @@ class FastPdfParserAdapter(ParserAdapter):
                     "page_bboxes": {page_index: tbbox_list},
                     "rows": normalized_rows,
                     "raw_rows": cached_tbl.rows,
+                    "source_cells": physical_cells(raw_table),
+                    "header_paths": header_paths if not links and len(header_paths) == col_cnt else [],
                     "cells": cached_tbl.cells,
                     "raw_row_count": cached_tbl.row_count,
                     "col_count": col_cnt,
@@ -1810,7 +1838,16 @@ class FastPdfParserAdapter(ParserAdapter):
                 )
 
             # 3. Cached text blocks: filter tables & running footers, merge same-line fragments
-            cached_blocks = ctx.page_blocks[page_index - 1] if page_index - 1 < len(ctx.page_blocks) else ()
+            cached_blocks = page_blocks
+            all_lines = [line for block in cached_blocks for line in block.lines]
+            notes = margin_notes(all_lines, profile.height, body_font_size)
+            regions = layout_pages.get(str(page_index), [])
+            if regions:
+                notes.update(
+                    learned_layout.furniture(
+                        all_lines, regions, profile.height, body_font_size
+                    )
+                )
             page_non_table_lines: list[object] = []
             for block in cached_blocks:
                 rect = fitz.Rect(block.bbox)
@@ -1829,6 +1866,15 @@ class FastPdfParserAdapter(ParserAdapter):
                         drop_line, _, _ = _should_drop_text_block_for_table_overlap(line_rect, table_rects)
                         if drop_line:
                             continue
+                    if id(line) in notes:
+                        separated_notes.append(
+                            {
+                                "page": page_index,
+                                "bbox": list(line.bbox),
+                                "text": line.text,
+                            }
+                        )
+                        continue
                     if _is_page_margin_footer(
                         line.text,
                         line_rect.y0,
@@ -1840,6 +1886,9 @@ class FastPdfParserAdapter(ParserAdapter):
                         continue
                     page_non_table_lines.append(line)
 
+            cuts = gutters(page_non_table_lines, profile.width)
+            if cuts and not profile.is_multicolumn:
+                multicolumn_pages.append(page_index)
             merged_lines = _merge_same_line_fragments(page_non_table_lines)
             for line_bbox, line_text, max_size, is_bold in merged_lines:
                 line_rect = fitz.Rect(line_bbox)
@@ -1856,6 +1905,14 @@ class FastPdfParserAdapter(ParserAdapter):
                     toc_level_map,
                     running_furniture=running_furniture,
                 )
+                if (
+                    h_level
+                    and regions
+                    and not is_bold
+                    and line_text.lower() not in toc_level_map
+                    and learned_layout.inside_paragraph(line_bbox, regions)
+                ):
+                    h_level = 0
                 if h_level > 0:
                     if prev_heading_level > 0 and h_level > prev_heading_level + 1:
                         h_level = prev_heading_level + 1
@@ -1895,21 +1952,60 @@ class FastPdfParserAdapter(ParserAdapter):
                         )
                     )
 
+            if config.region_ocr and profile.image_boxes:
+                from parsing_agent.region_routing import route_images
+
+                elements.extend(
+                    route_images(
+                        source.path,
+                        profile,
+                        all_lines,
+                        table_rects + [fitz.Rect(r["bbox"]) for r in ocr_regions],
+                        config,
+                        region_trace,
+                    )
+                )
+
             for element in list(elements):
                 if element[4] != "table":
                     continue
                 payload = element[5]
+                if config.layout_first_table_format.lower() == "markdown" and "period_columns" not in payload:
+                    raw = payload["raw_rows"]
+                    relation = project(payload["rows"])
+                    if raw and any("단위" in str(v) or "unit" in str(v).lower() for v in raw[0]):
+                        original = project([[_clean_cell(v) for v in r] for r in raw])
+                        if original.caption:
+                            relation = original
+                    if relation.operations:
+                        payload.pop("header_paths", None)
+                        payload["rows"] = relation.rows
+                        payload["col_count"] = len(relation.rows[0])
+                        payload["table_operations"] = list(relation.operations)
+                        payload["unit_caption"] = relation.caption
+                        continue
                 split = split_unit(payload["rows"], page_blocks, payload["bbox"])
                 if split:
                     unit, payload["rows"] = split
+                    payload.pop("header_paths", None)
+                    payload["table_operations"] = ["split_unit"]
                     if not any(e[4] == "text" and unit.text in e[5] for e in elements):
                         x, y, x1, y1 = unit.bbox
                         elements.append((y, x, y1, x1, "text", unit.text))
-            ordered = _order_page_elements(
-                elements,
-                page_width=profile.width,
-                is_multicolumn=profile.is_multicolumn,
+            ordered = (
+                order_bands(elements, cuts)
+                if cuts
+                else _order_page_elements(
+                    elements,
+                    page_width=profile.width,
+                    is_multicolumn=profile.is_multicolumn,
+                )
             )
+            if regions:
+                ranked = learned_layout.rank(ordered, regions)
+                if ranked != ordered:
+                    ranked_pages.append(page_index)
+                ordered = ranked
             ordered = _merge_consecutive_prose_elements(
                 ordered,
                 page_width=profile.width,
@@ -1924,6 +2020,8 @@ class FastPdfParserAdapter(ParserAdapter):
                     and kind == "table"
                     and isinstance(payload, dict)
                     and last_table_entry is not None
+                    and not payload.get("table_operations")
+                    and not last_table_entry.get("table_operations")
                     and "period_columns" not in last_table_entry
                     and "period_columns" not in payload
                     and config.layout_first_merge_multipage_tables
@@ -1941,6 +2039,7 @@ class FastPdfParserAdapter(ParserAdapter):
                     if is_repeated_header or not payload["has_spanning_cells"]:
                         rows_to_append = new_rows[1:] if is_repeated_header else new_rows
                         last_table_entry["rows"].extend(rows_to_append)
+                        last_table_entry.setdefault("source_cells", []).extend(payload.get("source_cells", []))
                         last_table_entry["pages"].append(page_index)
                         page_bboxes = dict(last_table_entry.get("page_bboxes") or {})
                         if payload.get("bbox"):
@@ -2022,11 +2121,18 @@ class FastPdfParserAdapter(ParserAdapter):
                 else:
                     rendered = _rows_to_markdown(rows)
                 if rendered:
+                    if entry.get("unit_caption"):
+                        content_parts.append(str(entry["unit_caption"]))
                     content_parts.append(rendered)
                     ir_elements.append(
                         {
                             "kind": "table",
                             "table_id": entry["table_id"],
+                            **{
+                                k: entry[k]
+                                for k in ("source_cells", "unit_caption", "table_operations", "header_paths")
+                                if entry.get(k)
+                            },
                             **(
                                 {
                                     "period_columns": entry["period_columns"],
@@ -2085,6 +2191,9 @@ class FastPdfParserAdapter(ParserAdapter):
                     "stitched_table_count": stitched_table_count,
                     "borderless_tables_already_applied": True,
                     "multicolumn_pages": multicolumn_pages,
+                    "margin_notes": separated_notes,
+                    "learned_order_pages": ranked_pages,
+                    "region_routes": region_trace,
                     "heavy_pages": sorted(set(heavy_pages)),
                     "layout_engine": "pymupdf-fast",
                     "table_regions": table_regions,

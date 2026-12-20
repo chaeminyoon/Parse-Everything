@@ -217,6 +217,7 @@ class CachedPdfTable:
     normalized_grid: list[list[str]]
     label_text: str | None = None
     label_number: str | None = None
+    row_major: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -231,6 +232,8 @@ class PdfPageProfile:
     is_multicolumn: bool
     complexity: str  # "fast" | "heavy"
     heavy_reasons: tuple[str, ...] = ()
+    image_boxes: tuple[tuple[float, float, float, float], ...] = ()
+    outline_text: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -444,6 +447,7 @@ def _analyze_page_chunk(
 
             page_img_area = 0.0
             page_img_blocks = 0
+            image_boxes: list[tuple[float, float, float, float]] = []
             text_lines_flat: list[str] = []
             cached_blocks: list[CachedPageBlock] = []
             label_candidates: list[tuple[tuple[float, float, float, float], str, str]] = []
@@ -460,6 +464,7 @@ def _analyze_page_chunk(
                 if btype == 1:
                     page_img_area += max(0.0, bx1 - bx0) * max(0.0, by1 - by0)
                     page_img_blocks += 1
+                    image_boxes.append((bx0, by0, bx1, by1))
                     continue
                 if btype != 0:
                     continue
@@ -597,6 +602,7 @@ def _analyze_page_chunk(
                                 row_count=ft.row_count,
                                 col_count=ft.col_count,
                                 cells=ft.cells,
+                                row_major=True,
                                 has_spanning_cells=ft.has_spanning_cells,
                                 normalized_grid=ft.normalized_grid,
                                 label_text=label_parts[0] if label_parts else None,
@@ -677,6 +683,13 @@ def _analyze_page_chunk(
                 text_length=len(page_text),
                 image_area_ratio=round(img_ratio, 4),
                 image_block_count=page_img_blocks,
+                image_boxes=tuple(image_boxes),
+                # Repeated small, filled curved paths can be outlined glyphs.
+                outline_text=not page_text and not image_boxes and sum(
+                    1 for d in drawings if d.get("fill") is not None and d.get("rect")
+                    and 2 <= d["rect"].width <= 36 and 4 <= d["rect"].height <= 40
+                    and any(item[0] == "c" for item in d.get("items", ()) if item)
+                ) >= 24,
                 has_ruled_drawings=has_ruled,
                 is_multicolumn=is_multicolumn,
                 complexity="heavy" if heavy_reasons else "fast",

@@ -159,12 +159,14 @@ def _infer_header_depth(
     if row_count <= 1:
         return 1
     depth = 1
-    for level in range(min(2, row_count - 2)):
+    for level in range(min(7, row_count - 2)):
         groups = [
             (c, span[1])
             for (r, c), span in anchor_spans.items()
             if r == level and 1 < span[1] <= max(6, col_count - 1)
         ]
+        if level >= 2 and not groups:
+            break
         parent = grid[level]
         child = grid[level + 1]
         if not groups and (level > 0 or not any(not cell for cell in parent[1:])):
@@ -807,6 +809,11 @@ def reconcile_ir_elements(
                         ],
                         "row_paths": structure["row_paths"],
                         "provenance": str(first_pt.get("provenance") or "stitched"),
+                        **{
+                            k: first_pt[k]
+                            for k in ("source_cells", "header_paths", "unit_caption", "table_operations")
+                            if first_pt.get(k)
+                        },
                         "text": region.raw.strip(),
                     }
                 )
@@ -842,6 +849,14 @@ def reconcile_ir_elements(
                     ],
                     "row_paths": structure["row_paths"],
                     "provenance": str((matched_pt or {}).get("provenance") or "repaired"),
+                    **{
+                        k: (matched_pt or {})[k]
+                        for k in ("source_cells", "unit_caption", "table_operations")
+                        if (matched_pt or {}).get(k)
+                    },
+                    "header_paths": [
+                        [p.strip() for p in h.split(" / ") if p.strip()] for h in headers
+                    ],
                     "text": region.raw.strip(),
                 }
             )

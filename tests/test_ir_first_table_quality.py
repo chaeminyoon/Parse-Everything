@@ -345,3 +345,125 @@ def test_multitier_teds_lite_and_html_2d_and_page_scoped_fusion_and_local_vlm(tm
         _extract_response_text({"choices": [{"message": {"content": '{"markdown":"| a |\\n|---|\\n| 1 |"}'}}]})
         == '{"markdown":"| a |\\n|---|\\n| 1 |"}'
     )
+
+
+def test_four_header_levels_and_implicit_subpoint_rules(tmp_path: Path) -> None:
+    from parsing_agent.fast_vector_tables import _implicit_rules
+    from parsing_agent.parsers import FastPdfParserAdapter, _flatten_merged_table_rows
+
+    rows = [
+        ["Region", "Sales", None],
+        [None, "Retail", None],
+        [None, "Online", None],
+        [None, "2024", "2025"],
+        ["East", "7", "8"],
+    ]
+    cells = [(c, r, c + 1, r + 1) for r in range(5) for c in range(3)]
+    for r in range(4):
+        cells[r * 3] = (0, 0, 1, 4)
+        if r < 3:
+            cells[r * 3 + 1 : r * 3 + 3] = [(1, r, 3, r + 1)] * 2
+    paths: list[list[str]] = []
+    flat = _flatten_merged_table_rows(rows, cells, 5, 3, header_paths=paths)
+    assert paths == [
+        ["Region"],
+        ["Sales", "Retail", "Online", "2024"],
+        ["Sales", "Retail", "Online", "2025"],
+    ]
+    assert flat == [[" / ".join(path) for path in paths], rows[-1]]
+
+    def rules(gap: float):
+        bands = [(0, 20), (20 + gap, 40), (40 + gap, 60)]
+        walls = [(x, a, b) for a, b in bands for x in (0, 50, 100, 150)]
+        return _implicit_rules([(0, 0, 150)], walls)
+
+    assert len(rules(0.28)) == 2
+    assert rules(1.1) == []
+
+    # Merged header PDF preserves both lossless source_cells/header_paths AND full Markdown header-numeric binding
+    path = tmp_path / "merged_hdr.pdf"
+    with fitz.open() as doc:
+        page = doc.new_page()
+        for x in (40, 140, 240, 340):
+            page.draw_line((x, 90 if x == 240 else 60), (x, 150))
+        for y in (60, 90, 120, 150):
+            page.draw_line((140 if y == 90 else 40, y), (340, y))
+        for y, row in [(80, ("Region", "Sales")), (110, ("", "2024", "2025")), (140, ("East", "7", "8"))]:
+            for i, value in enumerate(row):
+                if value:
+                    page.insert_text((50 + i * 100, y), value)
+        doc.save(path)
+
+    clear_pdf_context_cache(path)
+    source = DocumentSource(path, "application/pdf", path.stat().st_size, path.stem)
+    parsed = FastPdfParserAdapter().parse(source, WorkflowConfig(ocr_enabled=False))[0]
+    assert "| Region | Sales / 2024 | Sales / 2025 |" in parsed.content
+    table = next(e for e in parsed.metadata["ir_elements"] if e["kind"] == "table")
+    assert table["header_paths"] == [["Region"], ["Sales", "2024"], ["Sales", "2025"]]
+    assert table["column_paths"] == [["Region"], ["Sales", "2024"], ["Sales", "2025"]]
+    assert any(c["text"] == "Sales" and c["col_span"] == 2 for c in table["source_cells"])
+
+
+def test_vector_outlined_page_with_ruled_table_grid_still_schedules_ocr_and_korean_scan_retry(tmp_path: Path) -> None:
+    from parsing_agent.pdf_ocr import plan
+    from parsing_agent.scan_recognition import apply_predictions
+
+    # 1. Vector-outlined glyph page that ALSO has empty vector table borders must schedule 'outlines' OCR
+    pdf_path = tmp_path / "outlined_form.pdf"
+    with fitz.open() as doc:
+        page = doc.new_page()
+        for x in (40, 200, 380):
+            page.draw_line((x, 80), (x, 200))
+        for y in (80, 120, 160, 200):
+            page.draw_line((40, y), (380, y))
+        for i in range(28):
+            page.draw_circle((55 + (i % 10) * 14, 98 + (i // 10) * 38), 4, fill=(0, 0, 0))
+        doc.save(pdf_path)
+
+    clear_pdf_context_cache(pdf_path)
+    targets = plan(pdf_path, WorkflowConfig(ocr_enabled=True, ocr_provider="tesseract"))
+    assert [t.reason for t in targets] == ["outlines"]
+
+    # 2. Korean low-confidence word retry accepts high-confidence Hangul correction while protecting numbers
+    stats = {
+        "words": [
+            {"text": "연안정비기븐계획", "conf": 0.41},
+            {"text": "2026", "conf": 0.45},
+        ],
+        "text": "연안정비기븐계획 2026",
+    }
+    updated = apply_predictions(
+        stats,
+        {0: ("연안정비기본계획", 0.97), 1: ("2028", 0.99)},
+        language="kor+eng",
+    )
+    assert updated["text"] == "연안정비기본계획 2026"
+    assert updated["word_changes"] == 1
+
+    # 3. Captioned figures (Figure 1 / <그림 1>) are skipped by pdf_ocr while captioned raster tables (Table 1 / <표 1>) are scheduled
+    fig_vs_tbl = tmp_path / "captioned_fig_vs_tbl.pdf"
+    pix = fitz.Pixmap(fitz.csRGB, fitz.IRect(0, 0, 200, 120), 0)
+    pix.clear_with(220)
+    kr_font = Path("/System/Library/Fonts/AppleSDGothicNeo.ttc")
+    font_kw = {"fontname": "kr", "fontfile": str(kr_font)} if kr_font.exists() else {}
+    fig_cap = "<그림 1> 연안재해 위험성 분포도" if kr_font.exists() else "Figure 1. Coastal Risk Distribution"
+    tbl_cap = "<표 1> 연안재해 등급별 면적" if kr_font.exists() else "Table 1. Coastal Risk Area"
+    body_line = ("본문 분석 결과 요약 " if kr_font.exists() else "Coastal analysis summary ") * 8
+    with fitz.open() as doc:
+        p1 = doc.new_page(width=600, height=800)
+        p1.insert_text((50, 80), body_line, fontsize=11, **font_kw)
+        p1.insert_image(fitz.Rect(60, 140, 480, 245), pixmap=pix)
+        p1.insert_image(fitz.Rect(60, 255, 480, 360), pixmap=pix)
+        p1.insert_text((120, 382), fig_cap, fontsize=10, **font_kw)
+
+        p2 = doc.new_page(width=600, height=800)
+        p2.insert_text((50, 80), body_line, fontsize=11, **font_kw)
+        p2.insert_text((60, 128), tbl_cap, fontsize=10, **font_kw)
+        p2.insert_image(fitz.Rect(60, 140, 480, 360), pixmap=pix)
+        doc.save(fig_vs_tbl)
+
+    clear_pdf_context_cache(fig_vs_tbl)
+    planned = plan(fig_vs_tbl, WorkflowConfig(ocr_enabled=True, ocr_provider="tesseract"))
+    assert [(t.page, t.reason) for t in planned] == [(2, "uncovered_image")]
+
+

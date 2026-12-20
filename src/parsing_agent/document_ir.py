@@ -110,6 +110,10 @@ class IRTable:
     row_paths: list[list[str]] = field(default_factory=list)
     page_bboxes: dict[int, list[float]] | None = None
     provenance: str | None = None
+    source_cells: list[dict[str, Any]] = field(default_factory=list)
+    header_paths: list[list[str]] = field(default_factory=list)
+    unit_caption: str = ""
+    table_operations: list[str] = field(default_factory=list)
 
     def to_html(self) -> str:
         from parsing_agent.table_ir import render_cells_2d_to_html
@@ -143,6 +147,14 @@ class IRTable:
             payload["cells_2d"] = [dict(c) for c in self.cells_2d]
         if self.period_columns:
             payload["period_columns"] = list(self.period_columns)
+        if self.header_paths:
+            payload["header_paths"] = [list(p) for p in self.header_paths]
+        if self.source_cells:
+            payload["source_cells"] = [dict(c) for c in self.source_cells]
+        if self.unit_caption:
+            payload["unit_caption"] = self.unit_caption
+        if self.table_operations:
+            payload["table_operations"] = list(self.table_operations)
         payload["header_numeric_pairs"] = list(self.header_numeric_pairs)
         return payload
 
@@ -401,6 +413,10 @@ def build_document_ir(
                 row_paths=r_paths,
                 page_bboxes=page_bboxes,
                 provenance=str(item["provenance"]) if item.get("provenance") else None,
+                source_cells=list(item.get("source_cells") or []),
+                header_paths=[list(p) for p in (item.get("header_paths") or ())] or col_paths,
+                unit_caption=str(item.get("unit_caption") or ""),
+                table_operations=list(item.get("table_operations") or []),
                 header_numeric_pairs=_extract_header_numeric_pairs(
                     headers,
                     rows,

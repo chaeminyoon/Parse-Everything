@@ -17,7 +17,8 @@ from parsing_agent.format_parsers import (
     extract_xml_text,
 )
 from parsing_agent.models import DocumentSource
-from parsing_agent.ocr import run_ocr, should_run_ocr
+from parsing_agent.ocr import SUPPORTED_OCR_PROVIDERS, run_ocr, should_run_ocr
+from parsing_agent.pdf_ocr import execute, plan
 from parsing_agent.pdf_context import get_pdf_context
 from parsing_agent.textutil import read_text_with_fallback
 
@@ -88,7 +89,16 @@ def build_document_source(
     }
     ocr_artifacts: dict[str, str] = {}
 
-    if should_run_ocr(
+    regions = {}
+    targets = None
+    ocr_result = None
+    output = artifact_dir or resolved.parent / f"{resolved.stem}_ocr"
+    if (workflow_config.ocr_enabled and is_pdf(media_type, resolved)
+            and workflow_config.ocr_provider.strip().lower() in SUPPORTED_OCR_PROVIDERS):
+        targets = plan(resolved, workflow_config)
+    if targets:
+        ocr_result, regions = execute(resolved, targets, output, workflow_config, run_ocr)
+    elif targets is None and should_run_ocr(
         media_type=media_type,
         path=resolved,
         extracted_text=extracted_text,
@@ -96,11 +106,12 @@ def build_document_source(
     ):
         ocr_result = run_ocr(
             input_path=resolved,
-            output_dir=artifact_dir or resolved.parent / f"{resolved.stem}_ocr",
+            output_dir=output,
             config=workflow_config,
             page_count=page_count,
             extracted_text=extracted_text,
         )
+    if ocr_result is not None:
         ocr_metadata = {
             "enabled": workflow_config.ocr_enabled,
             **ocr_result.metadata,
@@ -120,6 +131,7 @@ def build_document_source(
         page_count=page_count,
         ocr_metadata=ocr_metadata,
         ocr_artifacts=ocr_artifacts,
+        ocr_regions=regions,
         diagnostics=diagnostics,
     )
 

@@ -28,7 +28,7 @@ from parsing_agent.models import (
 from parsing_agent.revisions import synchronize
 from parsing_agent.reporting import write_workflow_artifacts
 
-_CACHE_SCHEMA_VERSION = "v8"  # Seasonal adjustment and monthly header bindings.
+_CACHE_SCHEMA_VERSION = "v9"  # Page-local OCR evidence and native cell coordinates.
 
 
 def compute_document_cache_key(input_path: Path, config: WorkflowConfig) -> str:

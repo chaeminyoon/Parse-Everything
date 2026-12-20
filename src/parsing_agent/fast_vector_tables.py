@@ -12,7 +12,7 @@ or spans crossing unmerged walls), callers can safely fall back to ``page.find_t
 from __future__ import annotations
 
 from bisect import bisect_right
-from collections import deque
+from collections import Counter, deque
 from dataclasses import dataclass
 import re
 from typing import Any
@@ -615,6 +615,83 @@ def _extract_booktabs_tables(
     return recovered
 
 
+def _implicit_rules(horizontal, vertical):
+    """Recover missing internal rules from repeated, abutting vertical strokes.
+
+    A run needs four distinct walls shared by adjacent bands and at least
+    two missing boundaries. A partial horizontal rule is evidence of a
+    deliberate span and must never be extended. Keep separate frames apart.
+    """
+    if len(vertical) < 12:
+        return []
+    endpoints = {}
+    anchor = None
+    for y in sorted({v for _, a, b in vertical for v in (a, b)}):
+        if anchor is None or y - anchor > 0.5:
+            anchor = y
+        endpoints[y] = anchor
+    bands = {}
+    for x, top, bottom in vertical:
+        if bottom - top >= 9:
+            bands.setdefault((endpoints[top], endpoints[bottom]), set()).add(round(x, 1))
+    starts = {}
+    for (top, bottom), xs in bands.items():
+        if len(xs) >= 4:
+            starts.setdefault(top, []).append((bottom, xs))
+    strokes = {}
+    for y, left, right in horizontal:
+        strokes.setdefault(round(y), []).append((left, right))
+    frames = [interval for row in strokes.values() for interval in _merge_intervals(row)]
+    rules = []
+    for top, following in starts.items():
+        for bottom, walls in following:
+            for end, next_walls in starts.get(bottom, ()):
+                shared = sorted(walls & next_walls)
+                if len(shared) < 4 or shared[-1] - shared[0] < 90:
+                    continue
+                left, right = shared[0], shared[-1]
+                if not any(
+                    x0 <= left + _SNAP_TOL and x1 >= right - _SNAP_TOL
+                    for x0, x1 in frames
+                ):
+                    continue
+                if any(
+                    abs(y - bottom) <= _SNAP_TOL and x1 > left and x0 < right
+                    for y, x0, x1 in horizontal
+                ):
+                    continue
+                rules.append((top, bottom, end, left, right))
+    heads = {(a, b, l, r) for a, b, _, l, r in rules}
+    tails = {(b, c, l, r) for _, b, c, l, r in rules}
+    return sorted(
+        {
+            (b, l, r)
+            for a, b, c, l, r in rules
+            if (a, b, l, r) in tails or (b, c, l, r) in heads
+        }
+    )
+
+
+def _covers(old, new):
+    return (
+        new[0] <= old[0] + _SNAP_TOL
+        and new[1] <= old[1] + _SNAP_TOL
+        and new[2] >= old[2] - _SNAP_TOL
+        and new[3] >= old[3] - _SNAP_TOL
+    )
+
+
+def _numeric_cells(tables):
+    """Count standalone numbers with multiplicity, signs and grouping punctuation."""
+    return Counter(
+        re.sub(r"\s+", "", str(value))
+        for table in tables
+        for row in table.rows
+        for value in row
+        if value and re.fullmatch(r"[△▲+−(\-]?\s*\d[\d,.]*(?:%|\))?", str(value).strip())
+    )
+
+
 def extract_fast_vector_tables(
     page_dict: dict[str, Any],
     drawings: list[dict[str, Any]],
@@ -656,6 +733,50 @@ def extract_fast_vector_tables(
             return booktabs, True
         return [], False
 
+    original, reliable = _extract_closed_grids(page_spans, h_segs, v_segs, page)
+    if original:
+        inferred = _implicit_rules(h_segs, v_segs)
+        if inferred:
+            walls: dict[float, list[tuple[float, float]]] = {}
+            for x, top, bottom in v_segs:
+                walls.setdefault(x, []).append((top, bottom))
+            joined = [
+                (x, a, b)
+                for x, intervals in walls.items()
+                for a, b in _merge_intervals(intervals, gap=0.5)
+            ]
+            candidate, _ = _extract_closed_grids(
+                page_spans, h_segs + inferred, joined, page
+            )
+            if _numeric_cells(original) < _numeric_cells(candidate) and all(
+                any(_covers(old.bbox, new.bbox) for new in candidate)
+                for old in original
+            ):
+                original, reliable = candidate, True
+
+    tables = list(original)
+    # Also check for horizontal-rule-only (booktabs) tables outside already-extracted closed grids
+    booktabs_extra = _extract_booktabs_tables(
+        page_spans,
+        h_segs,
+        v_segs,
+        excluded_bboxes=[t.bbox for t in tables],
+        page=page,
+    )
+    if booktabs_extra:
+        tables.extend(booktabs_extra)
+        tables.sort(key=lambda t: (t.bbox[1], t.bbox[0]))
+        reliable = True
+
+    return tables, reliable
+
+
+def _extract_closed_grids(
+    page_spans: list[tuple[float, float, float, float, str]],
+    h_segs: list[tuple[float, float, float]],
+    v_segs: list[tuple[float, float, float]],
+    page: fitz.Page | None,
+) -> tuple[list[FastVectorTable], bool]:
     clusters = _cluster_segments_into_tables(h_segs, v_segs)
     if not clusters:
         booktabs = _extract_booktabs_tables(
@@ -991,18 +1112,6 @@ def extract_fast_vector_tables(
             if not contained:
                 kept_tables.append(cand)
         tables = kept_tables
-
-    # Also check for horizontal-rule-only (booktabs) tables outside already-extracted closed grids
-    booktabs_extra = _extract_booktabs_tables(
-        page_spans,
-        h_segs,
-        v_segs,
-        excluded_bboxes=[t.bbox for t in tables],
-        page=page,
-    )
-    if booktabs_extra:
-        tables.extend(booktabs_extra)
-        tables.sort(key=lambda t: (t.bbox[1], t.bbox[0]))
 
     # If we cleanly parsed tables OR explicitly rejected decorative vector figures,
     # mark reliable=True so we don't waste seconds falling back to find_tables() on diagrams.
