@@ -34,6 +34,8 @@ class BorderlessTable:
     bbox: tuple[float, float, float, float]
     rows: list[list[str]]
     monthly: bool = False
+    cells: tuple[object, ...] = ()
+    has_spanning_cells: bool = False
 
 
 @dataclass(frozen=True)
@@ -379,20 +381,167 @@ def detect_borderless_tables(
 
     tables: list[BorderlessTable] = []
     for run in runs:
-        bands = _compute_column_bands(run, min_gap=8.0)
+        # Separate wide spanning top header row from multi-column body core rows so
+        # a colspan parent header never bridges across body column gaps!
+        seg_counts = [len(ln.segments) for ln in run]
+        modal_segs = Counter(seg_counts).most_common(1)[0][0]
+        header_prefix: list[_VisualLine] = []
+        body_run = run
+        if len(run) >= 4 and len(run[0].segments) < modal_segs and all(len(ln.segments) >= modal_segs - 1 for ln in run[1:]):
+            header_prefix = [run[0]]
+            body_run = run[1:]
+
+        bands = _compute_column_bands(body_run, min_gap=8.0)
+        if len(bands) < 3:
+            bands = _compute_column_bands(run, min_gap=8.0)
+            header_prefix = []
+            body_run = run
         if len(bands) < 3:
             continue
-        rows = _assign_words_to_bands(run, bands)
-        if not _passes_table_guards(rows, len(bands)):
+
+        def _resolve_header_segment_span(
+            sx0: float,
+            sx1: float,
+            left_bound: float,
+            right_bound: float,
+            col_bands: list[tuple[float, float]],
+        ) -> list[int]:
+            scx = (sx0 + sx1) * 0.5
+            # 1. Direct horizontal overlap with column bands inside territory
+            direct = [
+                c
+                for c, (bx0, bx1) in enumerate(col_bands)
+                if left_bound - 2.0 <= (bx0 + bx1) * 0.5 <= right_bound + 2.0
+                and (min(sx1, bx1) - max(sx0, bx0) > 0.0 or (sx0 - 4.0 <= (bx0 + bx1) * 0.5 <= sx1 + 4.0))
+            ]
+            if len(direct) >= 2:
+                return list(range(min(direct), max(direct) + 1))
+
+            # 2. Centered spanning header (e.g. "합 계" or "Seasonal Output" centered over the gap
+            #    between two or more sub-columns without reaching both outer edges)
+            eligible = [
+                c
+                for c, (bx0, bx1) in enumerate(col_bands)
+                if left_bound - 4.0 <= (bx0 + bx1) * 0.5 <= right_bound + 4.0
+            ]
+            best_group: tuple[float, list[int]] | None = None
+            for idx_a in range(len(eligible)):
+                for idx_b in range(idx_a + 1, min(idx_a + 4, len(eligible))):
+                    c_lo, c_hi = eligible[idx_a], eligible[idx_b]
+                    gx0, gx1 = col_bands[c_lo][0], col_bands[c_hi][1]
+                    gw = max(gx1 - gx0, 1.0)
+                    gcx = (gx0 + gx1) * 0.5
+                    # Require header segment to sit strictly within the group's outer x-bounds
+                    # and be reasonably centered over the group (including straddling an internal gap)
+                    straddles_gap = any(
+                        sx0 < col_bands[c + 1][0] and sx1 > col_bands[c][1]
+                        for c in range(c_lo, c_hi)
+                    )
+                    center_err = abs(scx - gcx) / gw
+                    if straddles_gap and sx0 >= gx0 - 12.0 and sx1 <= gx1 + 12.0 and center_err <= 0.25:
+                        score = center_err + 0.04 * (c_hi - c_lo)
+                        if best_group is None or score < best_group[0]:
+                            best_group = (score, list(range(c_lo, c_hi + 1)))
+            if best_group is not None:
+                return best_group[1]
+            if direct:
+                return direct
+            nearest = min(
+                range(len(col_bands)),
+                key=lambda c: max(0.0, col_bands[c][0] - scx, scx - col_bands[c][1]),
+            )
+            return [nearest]
+
+        def _segment_territories(segs: list[list[_WordBox]], rx0: float, rx1: float) -> list[tuple[float, float]]:
+            bounds: list[tuple[float, float]] = []
+            for s_i, seg in enumerate(segs):
+                lo = rx0 - 12.0 if s_i == 0 else (segs[s_i - 1][-1].x1 + seg[0].x0) * 0.5
+                hi = rx1 + 12.0 if s_i + 1 == len(segs) else (seg[-1].x1 + segs[s_i + 1][0].x0) * 0.5
+                bounds.append((lo, hi))
+            return bounds
+
+        # Also check if 1 preceding visual line immediately above run[0] is a spanning parent header row
+        first_line = run[0]
+        try:
+            first_v_idx = visual_lines.index(first_line)
+        except ValueError:
+            first_v_idx = -1
+        run_x0 = min(w.x0 for ln in run for w in ln.words)
+        run_x1 = max(w.x1 for ln in run for w in ln.words)
+        if first_v_idx > 0 and not header_prefix:
+            prev_vl = visual_lines[first_v_idx - 1]
+            dys = [run[i].cy - run[i - 1].cy for i in range(1, len(run))]
+            med_dy = statistics.median(dys) if dys else 14.0
+            prev_x0 = min(w.x0 for w in prev_vl.words)
+            prev_x1 = max(w.x1 for w in prev_vl.words)
+            prev_txt = " ".join(w.text for w in prev_vl.words).strip()
+            is_caption = bool(re.match(r"^(?:<\s*)?(?:표|그림|table|figure)\s*\d", prev_txt, re.IGNORECASE))
+            if (
+                not prev_vl.is_toc_leader
+                and not is_caption
+                and not prev_txt.endswith((".", "다.", "요."))
+                and 0.4 * med_dy <= (first_line.cy - prev_vl.cy) <= 1.85 * med_dy
+                and prev_x0 >= run_x0 - 8.0
+                and prev_x1 <= run_x1 + 8.0
+                and 1 <= len(prev_vl.segments) < len(bands)
+                and len(prev_vl.words) <= len(bands) * 2
+                and not any(re.search(r"\d", w.text) and not re.fullmatch(r"(?:19|20)\d{2}년?", w.text) for w in prev_vl.words)
+            ):
+                territories = _segment_territories(prev_vl.segments, run_x0, run_x1)
+                overlaps_multi = any(
+                    len(_resolve_header_segment_span(seg[0].x0, seg[-1].x1, lo, hi, bands)) >= 2
+                    for seg, (lo, hi) in zip(prev_vl.segments, territories, strict=True)
+                )
+                if overlaps_multi:
+                    header_prefix = [prev_vl]
+
+        body_rows = _assign_words_to_bands(body_run, bands)
+        if not _passes_table_guards(body_rows, len(bands)):
             continue
-        run_words = [word for line in run for word in line.words]
+
+        all_run_lines = [*header_prefix, *body_run]
+        run_words = [word for line in all_run_lines for word in line.words]
         bbox = (
             min(word.x0 for word in run_words),
             min(word.y0 for word in run_words),
             max(word.x1 for word in run_words),
             max(word.y1 for word in run_words),
         )
-        tables.append(BorderlessTable(page_number=page_number, bbox=bbox, rows=rows))
+
+        if header_prefix:
+            # Map parent header segments onto body column bands and flatten into Parent / Child headers!
+            parent_labels = ["" for _ in bands]
+            territories = _segment_territories(header_prefix[0].segments, run_x0, run_x1)
+            for seg, (lo, hi) in zip(header_prefix[0].segments, territories, strict=True):
+                sx0, sx1 = seg[0].x0, seg[-1].x1
+                stxt = " ".join(w.text for w in seg).strip()
+                spanned = _resolve_header_segment_span(sx0, sx1, lo, hi, bands)
+                # Avoid copying a top-left pure corner stub word across non-numeric columns
+                if min(spanned) == 0 and len(spanned) > 1 and not any(
+                    re.search(r"\d", body_rows[r][c])
+                    for r in range(1, len(body_rows))
+                    for c in spanned[1:]
+                ):
+                    parent_labels[0] = stxt
+                else:
+                    for c in spanned:
+                        parent_labels[c] = stxt
+            child_header = body_rows[0]
+            combined_header = [
+                " / ".join(dict.fromkeys(v for v in (p, ch) if v))
+                for p, ch in zip(parent_labels, child_header, strict=True)
+            ]
+            final_rows = [combined_header, *body_rows[1:]]
+            tables.append(
+                BorderlessTable(
+                    page_number=page_number,
+                    bbox=bbox,
+                    rows=final_rows,
+                    has_spanning_cells=True,
+                )
+            )
+        else:
+            tables.append(BorderlessTable(page_number=page_number, bbox=bbox, rows=body_rows))
     return tables
 
 

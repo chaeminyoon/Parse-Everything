@@ -61,6 +61,21 @@ def check(text, t):
     return bool(body) and ((term in body) != (kind == "absent"))
 
 
+def failure_kind(text, test):
+    """Classify an already failed check without relaxing its matching rules."""
+    if not text.strip():
+        return "empty_output"
+    if test["type"] == "order":
+        found = sum(
+            bool(check(text, {**test, "type": "present", "text": test[key]}))
+            for key in ("before", "after")
+        )
+        return ("neither_phrase", "one_phrase", "both_present_wrong_order")[found]
+    if test["type"] == "absent":
+        return "excluded_text_present"
+    return "missing_cell_text" if test["type"] == "table" else "missing_phrase"
+
+
 def summarize(records, tests, expected=1000):
     seen = set()
     hashes = set()
@@ -69,7 +84,13 @@ def summarize(records, tests, expected=1000):
     counts = Counter()
     scored = set()
     stats = {
-        k: {"nonempty": 0, "errors": {}, "passed": Counter(), "times": []}
+        k: {
+            "nonempty": 0,
+            "errors": {},
+            "passed": Counter(),
+            "failures": defaultdict(Counter),
+            "times": [],
+        }
         for k in ENGINES
     }
     for data in records:
@@ -100,6 +121,11 @@ def summarize(records, tests, expected=1000):
                     counts[kind] += 1
                     scored.add(name)
                 s["passed"][kind] += hit
+                if not hit:
+                    reason = (
+                        "engine_error" if "error" in result else failure_kind(text, t)
+                    )
+                    s["failures"][kind][reason] += 1
     if len(seen) != expected:
         raise ValueError(len(seen))
     for s in stats.values():
@@ -115,10 +141,11 @@ def summarize(records, tests, expected=1000):
     }
 
 
-def measure(root, names):
+def measure(root, names, layout_dir=None):
     import pymupdf4llm
 
     cfg = WorkflowConfig(
+        learned_layout_dir=layout_dir,
         ocr_enabled=False,
         langsmith_tracing=False,
         judge_api_key=None,
@@ -172,8 +199,10 @@ if __name__ == "__main__":
     cli = argparse.ArgumentParser()
     cli.add_argument("root", type=Path)
     cli.add_argument("output", type=Path)
+    cli.add_argument("--learned-layout-dir")
     args = cli.parse_args()
     summary = summarize(
-        measure(args.root, MANIFEST.read_text().splitlines()), labels(args.root)
+        measure(args.root, MANIFEST.read_text().splitlines(), args.learned_layout_dir),
+        labels(args.root),
     )
     args.output.write_text(json.dumps(summary, indent=2) + "\n")

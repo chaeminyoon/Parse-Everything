@@ -82,8 +82,93 @@ def select_problematic_pages(
     return [page_num for _, page_num in ranked_pages[: max(0, max_pages)]]
 
 
+def _reconstruct_markdown_from_vision_annotations(
+    annotations: list[Any],
+    *,
+    page_width: float,
+    page_height: float,
+) -> str | None:
+    """Reconstruct structured 2D Markdown tables + reading-ordered prose from Apple Vision bbox spans."""
+    from parsing_agent.borderless_tables import (
+        _WordBox,
+        _assign_words_to_bands,
+        _build_visual_lines,
+        _collect_candidate_runs,
+        _compute_column_bands,
+        _estimate_gutter_threshold,
+        _group_words_into_lines,
+        _passes_table_guards,
+    )
+
+    words: list[_WordBox] = []
+    fallback_lines: list[str] = []
+    for item in annotations:
+        if not item:
+            continue
+        txt = str(item[0] or "").strip()
+        if not txt:
+            continue
+        fallback_lines.append(txt)
+        box = item[2] if len(item) >= 3 else None
+        if isinstance(box, (list, tuple)) and len(box) == 4 and page_width > 0 and page_height > 0:
+            nx, ny, nw, nh = float(box[0]), float(box[1]), float(box[2]), float(box[3])
+            # Apple Vision normalized bbox uses bottom-left origin: convert to top-down PDF pt coords
+            x0 = max(0.0, nx * page_width)
+            x1 = min(page_width, (nx + nw) * page_width)
+            y0 = max(0.0, (1.0 - (ny + nh)) * page_height)
+            y1 = min(page_height, (1.0 - ny) * page_height)
+            if x1 > x0 and y1 > y0:
+                # Split multi-space OCR chunks proportionally so column projection sees individual cells
+                chunks = [c for c in re.split(r"\s{2,}", txt) if c.strip()]
+                if len(chunks) > 1:
+                    total_chars = max(1, sum(len(c) for c in chunks))
+                    cursor_x = x0
+                    span_w = x1 - x0
+                    for idx_c, ch in enumerate(chunks):
+                        cw = span_w * (len(ch) / total_chars)
+                        cx0 = cursor_x
+                        cx1 = min(x1, cursor_x + cw * 0.92) if idx_c + 1 < len(chunks) else x1
+                        if cx1 > cx0:
+                            words.append(_WordBox(x0=cx0, y0=y0, x1=cx1, y1=y1, text=ch.strip()))
+                        cursor_x += cw
+                else:
+                    words.append(_WordBox(x0=x0, y0=y0, x1=x1, y1=y1, text=txt))
+
+    if len(words) < 6:
+        return "\n\n".join(fallback_lines).strip() or None
+
+    word_lines = _group_words_into_lines(words, y_tolerance=4.5)
+    gutter = _estimate_gutter_threshold(word_lines)
+    visual_lines = _build_visual_lines(word_lines, gutter)
+    runs = _collect_candidate_runs(visual_lines)
+
+    table_line_ids: set[int] = set()
+    elements: list[tuple[float, str]] = []
+    for run in runs:
+        bands = _compute_column_bands(run, min_gap=8.0)
+        if len(bands) < 2:
+            continue
+        t_rows = _assign_words_to_bands(run, bands)
+        if len(bands) >= 3 and _passes_table_guards(t_rows, len(bands)):
+            md_tbl = rows_to_markdown(t_rows)
+            if md_tbl:
+                elements.append((run[0].cy, md_tbl))
+                for vl in run:
+                    table_line_ids.add(id(vl))
+
+    for vl in visual_lines:
+        if id(vl) in table_line_ids:
+            continue
+        line_str = " ".join(w.text for w in vl.words).strip()
+        if line_str:
+            elements.append((vl.cy, line_str))
+
+    elements.sort(key=lambda pair: pair[0])
+    return "\n\n".join(item[1] for item in elements).strip() or None
+
+
 def _ocr_page_with_apple_vision(pdf_path: Path, page_number: int) -> str | None:
-    """Optional macOS Apple Vision OCR for a single raster/scanned page."""
+    """Optional macOS Apple Vision OCR for a single raster/scanned page with 2D table layout recovery."""
     if sys.platform != "darwin":
         return None
     try:
@@ -92,15 +177,89 @@ def _ocr_page_with_apple_vision(pdf_path: Path, page_number: int) -> str | None:
     except Exception:
         return None
     try:
-        with _FITZ_LOCK, fitz.open(pdf_path) as doc:
+        with fitz.open(pdf_path) as doc:
             page = doc.load_page(page_number - 1)
+            page_w, page_h = float(page.rect.width), float(page.rect.height)
             pix = page.get_pixmap(matrix=fitz.Matrix(2.0, 2.0), alpha=False)
             img = Image.frombytes("RGB", [pix.width, pix.height], pix.samples)
         annotations = ocrmac_mod.OCR(img, language_preference=["ko-KR", "en-US"]).recognize()
-        lines = [str(item[0]).strip() for item in annotations if item and str(item[0]).strip()]
-        return "\n\n".join(lines).strip() or None
+        return _reconstruct_markdown_from_vision_annotations(
+            annotations, page_width=page_w, page_height=page_h
+        )
     except Exception:
         return None
+
+
+def _reparse_page_with_tatr(
+    pdf_path: Path,
+    page_number: int,
+    config: WorkflowConfig,
+) -> tuple[str | None, list[dict[str, Any]]]:
+    """Tier 2 local Table Transformer + batched cell OCR recovery for a single PDF page."""
+    if not config.image_table_models or not config.image_table_inline_recovery:
+        return None, []
+    try:
+        from parsing_agent.image_tables import analyze
+        from parsing_agent.table_ir import tatr_table_to_ir_payload
+
+        ocr_lang = config.image_table_ocr_lang or (config.ocr_languages if config.ocr_enabled else "kor+eng")
+        visual = analyze(
+            pdf_path,
+            config.image_table_models,
+            max_pages=1,
+            max_tables=config.image_table_max_tables,
+            ocr_lang=ocr_lang,
+            pages=[page_number],
+        )
+    except Exception:
+        return None, []
+
+    ir_tables: list[dict[str, Any]] = []
+    table_rects: list[fitz.Rect] = []
+    elements: list[tuple[float, float, str]] = []
+    for reg_idx, t_dict in enumerate(visual.get("tables") or (), start=1):
+        ir_payload = tatr_table_to_ir_payload(t_dict, page_number=page_number, region_index=reg_idx)
+        if ir_payload is None:
+            continue
+        all_rows = [ir_payload["headers"], *ir_payload["rows"]] if ir_payload["headers"] else ir_payload["rows"]
+        non_empty = sum(1 for r in all_rows for c in r if str(c).strip())
+        if non_empty < 2:
+            continue
+        md = rows_to_markdown(all_rows)
+        if not md:
+            continue
+        ir_payload["text"] = md
+        ir_tables.append(ir_payload)
+        tbbox = ir_payload.get("bbox")
+        if isinstance(tbbox, list) and len(tbbox) == 4:
+            r = fitz.Rect(tbbox)
+            table_rects.append(r)
+            elements.append((r.y0, r.x0, md))
+        else:
+            elements.append((float(reg_idx * 100), 0.0, md))
+
+    if not ir_tables:
+        return None, []
+
+    # Merge with surviving non-overlapping digital text blocks on the same page
+    try:
+        with fitz.open(pdf_path) as doc:
+            page = doc.load_page(page_number - 1)
+            for block in page.get_text("blocks"):
+                if (block[6] if len(block) > 6 else 0) != 0:
+                    continue
+                txt = " ".join(str(block[4] or "").split()).strip()
+                if not txt:
+                    continue
+                r = fitz.Rect(block[:4])
+                if any((r & tr).get_area() / max(r.get_area(), 1.0) >= 0.55 for tr in table_rects):
+                    continue
+                elements.append((r.y0, r.x0, txt))
+    except Exception:
+        pass
+
+    elements.sort(key=lambda item: (round(item[0], 1), item[1]))
+    return ("\n\n".join(item[2] for item in elements).strip() or None), ir_tables
 
 
 def _reparse_page_with_find_tables(pdf_path: Path, page_number: int) -> str | None:
@@ -235,7 +394,17 @@ def reparse_problematic_pages(
             if retry:
                 replacements[number] = retry
                 engine_used = "vision-page"
-    # Engine priority 1: IBM Docling subset PDF conversion (when installed)
+    # Engine priority 1: Local Table Transformer + batched Cell OCR (Tier 2) when models are configured
+    tatr_ir_by_page: dict[int, list[dict[str, Any]]] = {}
+    if not replacements and config.image_table_models and config.image_table_inline_recovery:
+        for page_num in page_numbers:
+            tatr_md, tatr_irs = _reparse_page_with_tatr(source.path, page_num, config)
+            if tatr_md and tatr_irs:
+                replacements[page_num] = tatr_md
+                tatr_ir_by_page[page_num] = tatr_irs
+                engine_used = "tatr-image-tables-subset"
+
+    # Engine priority 2: IBM Docling subset PDF conversion (when installed)
     if not replacements and docling_available():
         adapter = DoclingPdfParserAdapter()
         for page_num in page_numbers:
@@ -273,15 +442,26 @@ def reparse_problematic_pages(
     if updated_content == candidate.content:
         return None, {"attempted": True, "pages": list(page_numbers), "engine": engine_used, "replaced_pages": []}
 
+    new_metadata = {
+        **candidate.metadata,
+        "page_reparse_engine": engine_used,
+        "page_reparse_pages": sorted(replacements),
+    }
+    if tatr_ir_by_page and isinstance(new_metadata.get("ir_elements"), list):
+        kept_ir = [
+            el
+            for el in new_metadata["ir_elements"]
+            if not (isinstance(el, dict) and el.get("kind") == "table" and el.get("page") in tatr_ir_by_page)
+        ]
+        for p_irs in tatr_ir_by_page.values():
+            kept_ir.extend(p_irs)
+        new_metadata["ir_elements"] = kept_ir
+
     updated_candidate = replace(
         candidate,
         content=updated_content,
         repaired_from=candidate.repaired_from or candidate.parser_name,
-        metadata={
-            **candidate.metadata,
-            "page_reparse_engine": engine_used,
-            "page_reparse_pages": sorted(replacements),
-        },
+        metadata=new_metadata,
     )
     return updated_candidate, {
         "attempted": True,

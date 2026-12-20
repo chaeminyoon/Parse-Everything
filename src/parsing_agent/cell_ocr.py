@@ -47,16 +47,19 @@ def _validate(folder):
             raise ValueError(f"Unexpected PP-OCRv5 file: {name}")
 
 
-@lru_cache(maxsize=1)
+@lru_cache(maxsize=2)
 def _session(folder):
+    import os
     import onnxruntime as ort
 
     ort.disable_telemetry_events()
     _validate(folder)
     options = ort.SessionOptions()
-    options.intra_op_num_threads = 1
+    options.intra_op_num_threads = max(1, min(4, os.cpu_count() or 1))
+    available = set(ort.get_available_providers())
+    providers = [p for p in ("CUDAExecutionProvider", "CPUExecutionProvider") if p in available] or ["CPUExecutionProvider"]
     model = ort.InferenceSession(
-        str(folder / "rec.onnx"), options, providers=["CPUExecutionProvider"]
+        str(folder / "rec.onnx"), options, providers=providers
     )
     dictionary = [
         "",
@@ -78,17 +81,60 @@ def _decode(probs, dictionary):
     )
 
 
-def _read(pixels, model, dictionary, padding):
+def _prepare_cell_tensor(pixels, padding):
     import numpy as np
     from PIL import Image
 
     z = np.pad(pixels, ((padding, padding), (4, 4)), constant_values=255)
     width = max(16, min(1024, round(48 * z.shape[1] / z.shape[0])))
     image = Image.fromarray(z).resize((width, 48), Image.Resampling.BILINEAR)
-    tensor = np.tile(np.asarray(image, dtype=np.float32) / 127.5 - 1, (1, 3, 1, 1))
+    return np.tile(np.asarray(image, dtype=np.float32) / 127.5 - 1, (3, 1, 1))
+
+
+def _read(pixels, model, dictionary, padding):
+    tensor = _prepare_cell_tensor(pixels, padding)[None, ...]
     return _decode(
         model.run(None, {model.get_inputs()[0].name: tensor})[0][0], dictionary
     )
+
+
+def _read_batch(items, model, dictionary, *, chunk_size: int = 16):
+    """Run width-bucketed mini-batch ONNX inference across multiple cells in C++."""
+    import numpy as np
+
+    if not items:
+        return []
+    input_meta = model.get_inputs()[0]
+    input_name = input_meta.name
+    batch_dim = input_meta.shape[0] if input_meta.shape else 1
+    dynamic_batch = not isinstance(batch_dim, int) or batch_dim != 1
+
+    prepared = [(idx, _prepare_cell_tensor(pix, pad)) for idx, (pix, pad) in enumerate(items)]
+    results: list[tuple[str, float]] = [("", 0.0)] * len(items)
+
+    if not dynamic_batch:
+        for idx, chw in prepared:
+            out = model.run(None, {input_name: chw[None, ...]})[0][0]
+            results[idx] = _decode(out, dictionary)
+        return results
+
+    # Sort by width so each mini-batch pads minimal right whitespace (1.0 in normalized [-1, 1])
+    prepared.sort(key=lambda pair: pair[1].shape[-1])
+    for start in range(0, len(prepared), chunk_size):
+        batch_slice = prepared[start : start + chunk_size]
+        max_w = max(chw.shape[-1] for _, chw in batch_slice)
+        batch_tensor = np.ones((len(batch_slice), 3, 48, max_w), dtype=np.float32)
+        for b_i, (_, chw) in enumerate(batch_slice):
+            batch_tensor[b_i, :, :, : chw.shape[-1]] = chw
+        try:
+            probs_batch = model.run(None, {input_name: batch_tensor})[0]
+            for b_i, (orig_idx, _) in enumerate(batch_slice):
+                results[orig_idx] = _decode(probs_batch[b_i], dictionary)
+        except Exception:
+            for orig_idx, chw in batch_slice:
+                out = model.run(None, {input_name: chw[None, ...]})[0][0]
+                results[orig_idx] = _decode(out, dictionary)
+    return results
 
 
 def _format_amount(value):
@@ -141,7 +187,7 @@ def enrich(table, image, folder):
 
     model, dictionary = _session(folder)
     pixels = np.asarray(image.convert("L"))
-    updates = []
+    cell_regions = []
     for cell in table["cells"]:
         x, y, r, b = map(round, cell["bbox"])
         z = pixels[y + 3 : b - 2, x + 3 : r - 2]
@@ -149,8 +195,11 @@ def enrich(table, image, folder):
         if len(xx) < 5 or yy.max() - yy.min() < 3:
             continue
         region = z[yy.min() : yy.max() + 1, xx.min() : xx.max() + 1]
-        value, confidence = _read(region, model, dictionary, 5)
-        alternatives = [(value, confidence)]
+        cell_regions.append((cell, region))
+
+    first_pass = _read_batch([(reg, 5) for _, reg in cell_regions], model, dictionary)
+    retry_indices: list[int] = []
+    for idx, ((cell, _), (value, confidence)) in enumerate(zip(cell_regions, first_pass, strict=True)):
         if (
             not cell["row"]
             or not cell["column"]
@@ -161,7 +210,16 @@ def enrich(table, image, folder):
                 != compact(cell["text"]).replace(".", ",")
             )
         ):
-            alternatives.append(_read(region, model, dictionary, 3))
+            retry_indices.append(idx)
+
+    retry_pass = _read_batch([(cell_regions[i][1], 3) for i in retry_indices], model, dictionary)
+    retry_map = dict(zip(retry_indices, retry_pass, strict=True))
+
+    updates = []
+    for idx, ((cell, _), first_pred) in enumerate(zip(cell_regions, first_pass, strict=True)):
+        alternatives = [first_pred]
+        if idx in retry_map:
+            alternatives.append(retry_map[idx])
         updates.append((cell, alternatives))
     headers = [
         max(opts, key=lambda pair: pair[1])[0] for c, opts in updates if c["row"] == 0

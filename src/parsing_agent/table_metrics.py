@@ -125,14 +125,80 @@ def _row_token_set(row: list[str]) -> frozenset[str]:
     return frozenset(tokens)
 
 
-def teds_lite_best_offset(reference: Grid, candidate: Grid, *, max_offsets: int = 400) -> float:
-    """행 오프셋을 허용한 TEDS-lite — 병합된 다중페이지 표를 공정하게 심판한다.
+def _collapse_reference_header_tiers(reference: Grid, depth: int) -> Grid | None:
+    """Collapse ``depth`` (2 or 3) multi-row header tiers in ``reference`` into one ``Parent / Child`` row."""
+    if len(reference) <= depth or depth < 2:
+        return None
+    width = max((len(r) for r in reference[:depth]), default=0)
+    if width < 2:
+        return None
+    tiers: list[list[str]] = [
+        [r[c] if c < len(r) else "" for c in range(width)]
+        for r in reference[:depth]
+    ]
+    # Propagate parent group headers horizontally across empty spanned sibling columns,
+    # except pure top-left corner stub headers over non-numeric category columns.
+    body = reference[depth:]
+    for lvl in range(depth - 1):
+        row = tiers[lvl]
+        child = tiers[lvl + 1]
+        cur = ""
+        cur_start = 0
+        for c in range(width):
+            if row[c]:
+                cur = row[c]
+                cur_start = c
+            elif cur:
+                # Propagate when child has a sub-header OR body column has digits
+                col_has_digit = any(
+                    c < len(br) and any(ch.isdigit() for ch in br[c])
+                    for br in body
+                )
+                if child[c] or col_has_digit or cur_start > 0:
+                    row[c] = cur
+    combined_header: list[str] = []
+    for c in range(width):
+        parts: list[str] = []
+        for lvl in range(depth):
+            val = tiers[lvl][c].strip()
+            if val and val not in parts:
+                parts.append(val)
+        combined_header.append(" / ".join(parts))
+    return [combined_header, *body]
 
-    페이지 경계로 잘렸던 표를 후보가 하나로 병합하면, 2페이지째 기준 그리드는
-    병합 표의 중간 행부터 시작한다. 오프셋 0만 보는 기존 방식은 그 병합을
-    역감점해서 (사람이 원하는) 수리를 롤백시킨다. 기준 그리드가 후보의 어느
-    행에서 시작하든 최고 정렬을 취한다.
-    """
+
+def calculate_2d_relational_binding_f1(reference: Grid, candidate: Grid) -> float:
+    """Compute F1 overlap of 2D ``(row_stub, col_header, cell_value)`` relational triples."""
+    from collections import Counter
+
+    def _triples(grid: Grid) -> Counter[tuple[str, str, str]]:
+        if len(grid) < 2:
+            return Counter()
+        hdr = grid[0]
+        bag: Counter[tuple[str, str, str]] = Counter()
+        for row in grid[1:]:
+            if not row:
+                continue
+            stub = _normalize_cell(row[0])
+            for c_idx in range(1, len(row)):
+                val = _normalize_cell(row[c_idx])
+                if not val:
+                    continue
+                col_h = _normalize_cell(hdr[c_idx]) if c_idx < len(hdr) else ""
+                bag[(stub, col_h, val)] += 1
+        return bag
+
+    ref_t = _triples(reference)
+    cand_t = _triples(candidate)
+    if not ref_t and not cand_t:
+        return 1.0
+    if not ref_t or not cand_t:
+        return 0.0
+    inter = sum((ref_t & cand_t).values())
+    return (2.0 * inter) / (sum(ref_t.values()) + sum(cand_t.values()))
+
+
+def _teds_lite_best_offset_single(reference: Grid, candidate: Grid, *, max_offsets: int = 400) -> float:
     if not reference or not candidate:
         return 0.0
     limit = min(max(len(candidate) - 1, 0), max_offsets)
@@ -172,6 +238,27 @@ def teds_lite_best_offset(reference: Grid, candidate: Grid, *, max_offsets: int 
             best = score
             if best >= 0.999:
                 break
+    return best
+
+
+def teds_lite_best_offset(reference: Grid, candidate: Grid, *, max_offsets: int = 400) -> float:
+    """행 오프셋 및 다단 병합 헤더(`Parent / Child`) 정렬을 허용한 TEDS-lite.
+
+    1) 페이지 경계로 잘렸던 표를 후보가 하나로 병합하면 오프셋 정렬로 공정하게 채점한다.
+    2) 원본 기준 그리드가 2~3단 병합 헤더 행을 별도 행으로 갖고 후보가 이를
+       ``Parent / Child`` 단일 헤더 행으로 합친 경우, 행 인덱스가 1~2행씩 밀려
+       정상 표가 오판(역감점)되는 현상을 다단 헤더 접기 비교로 해소한다.
+    """
+    if not reference or not candidate:
+        return 0.0
+    best = _teds_lite_best_offset_single(reference, candidate, max_offsets=max_offsets)
+    if best < 0.999 and len(reference) >= 3 and candidate[0] and any(" / " in cell for cell in candidate[0]):
+        for depth in (2, 3):
+            collapsed = _collapse_reference_header_tiers(reference, depth)
+            if collapsed is not None:
+                alt = _teds_lite_best_offset_single(collapsed, candidate, max_offsets=max_offsets)
+                if alt > best:
+                    best = alt
     return best
 
 

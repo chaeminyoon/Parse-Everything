@@ -343,7 +343,7 @@ def evaluate_verification_and_hitl_decision(
             from parsing_agent.pdf_context import get_pdf_context
 
             ctx = get_pdf_context(source.path)
-            if "not seasonally adjusted" in source_text.lower():
+            if getattr(config, "domain_table_plugins_enabled", True) and "not seasonally adjusted" in source_text.lower():
                 from parsing_agent.monthly_tables import monthly_evidence
 
                 monthly, unresolved = monthly_evidence(ctx)
@@ -600,6 +600,17 @@ def evaluate_verification_and_hitl_decision(
     ocr_clear = True
     ocr_conf_value: float | None = None
     ocr_low_ratio_value: float | None = None
+    if ocr_meta.get("ocr_incomplete"):
+        ocr_clear = False
+        _add_check(
+            "ocr_region_coverage",
+            passed=False,
+            value=0,
+            threshold=1,
+            severity="critical",
+            reason_code="ocr_regions_unresolved",
+            detail="Some PDF OCR regions failed, need review or exceeded the region budget.",
+        )
     if ocr_meta.get("applied") is True:
         raw_conf = ocr_meta.get("ocr_mean_confidence")
         raw_low_ratio = ocr_meta.get("ocr_low_confidence_word_ratio")
@@ -608,7 +619,7 @@ def evaluate_verification_and_hitl_decision(
         min_ocr_conf = getattr(config, "ocr_min_confidence", 0.80)
         max_low_ratio = getattr(config, "ocr_max_low_conf_word_ratio", 0.25)
 
-        ocr_fail_parts: list[str] = []
+        ocr_fail_parts: list[str] = [] if ocr_clear else ["unresolved regions"]
         if isinstance(raw_conf, (int, float)):
             ocr_conf_value = max(0.0, min(1.0, float(raw_conf)))
             if ocr_conf_value < min_ocr_conf:

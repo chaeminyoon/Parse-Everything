@@ -85,7 +85,30 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--ocr",
         action="store_true",
-        help="Enable OCR for image inputs and low-text scanned PDFs.",
+        help="Enable OCR for images and selected PDF pages, regions and image-backed empty cells.",
+    )
+    parser.add_argument(
+        "--region-vision",
+        action="store_true",
+        help="Retry uncertain OCR crops using the explicitly configured VLM base URL",
+    )
+    parser.add_argument(
+        "--learned-layout-dir", help="Directory containing hash-bound layout files"
+    )
+    parser.add_argument(
+        "--scan-recognizer",
+        help="Local model root for PP-OCR retries with English Tesseract",
+    )
+    parser.add_argument("--scan-gate", help="Optional JSON word-selection weights")
+    parser.add_argument(
+        "--recover-tables",
+        action="store_true",
+        help="Retry sparse English image detections",
+    )
+    parser.add_argument(
+        "--region-ocr",
+        action="store_true",
+        help="Use local Tesseract for uncovered PDF image regions in fast-pdf.",
     )
     parser.add_argument(
         "--no-ocr",
@@ -160,6 +183,12 @@ def main(argv: list[str] | None = None) -> int:
         else (args.ocr or base_config.ocr_enabled or has_image_input)
     )
     config = WorkflowConfig(
+        learned_layout_dir=args.learned_layout_dir,
+        scan_recognizer=args.scan_recognizer,
+        scan_gate=args.scan_gate,
+        recover_tables=args.recover_tables,
+        region_ocr=(args.region_ocr or args.region_vision) and not args.no_ocr,
+        region_vision=args.region_vision and not args.no_ocr,
         vision_page_retry=args.vision_page_retry and not args.no_ocr,
         dynamic_routing=not args.fixed_parser and not args.parsers,
         contact_policy=policy,

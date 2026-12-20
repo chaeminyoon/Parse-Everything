@@ -1481,8 +1481,7 @@ class HeuristicRepairer(CandidateRepairer):
                 "repair_routes": [action.route_name for action in actions if action.route_name is not None],
             },
         )
-        repaired_candidate.metadata.pop("ir_elements", None)
-        return repaired_candidate, actions
+        return synchronize(repaired_candidate, candidate.revision), actions
 
     def plan_chunk_repairs(
         self,

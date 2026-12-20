@@ -20,7 +20,10 @@ def _runs(mask):
 
 def ruled_forms(image):
     """Locate regular, closed rows under a shaded header on scanned forms."""
-    import numpy as np
+    try:
+        import numpy as np
+    except ImportError:
+        return
 
     ink = np.asarray(image.convert("L")) < 165
     bands = _runs(ink.mean(1) > 0.41)
@@ -69,7 +72,65 @@ def form_grid(axes, x, y):
     return items
 
 
-def regions(image, root, predict):
+def _runs_from_indices(indices: list[int]) -> list[tuple[int, int]]:
+    if not indices:
+        return []
+    runs: list[tuple[int, int]] = []
+    start = prev = indices[0]
+    for idx in indices[1:]:
+        if idx - prev > 3:
+            runs.append((start, prev))
+            start = idx
+        prev = idx
+    runs.append((start, prev))
+    return runs
+
+
+def upright_evidence(image, box):
+    """Veto rotation only for repeated horizontal baselines with clear whitespace."""
+    try:
+        import numpy as np
+    except ImportError:
+        gray = image.crop(tuple(map(round, box))).convert("L")
+        w, h = gray.size
+        if min(w, h) < 80:
+            return False
+        raw = gray.tobytes()
+        row_counts = [0] * h
+        col_counts = [0] * w
+        for y in range(h):
+            base = y * w
+            rc = 0
+            for x in range(w):
+                if raw[base + x] < 170:
+                    rc += 1
+                    col_counts[x] += 1
+            row_counts[y] = rc
+        row_dens = [c / w for c in row_counts]
+        col_dens = [c / h for c in col_counts]
+        r_bands = _runs_from_indices([i for i, d in enumerate(row_dens) if d > 0.016])
+        c_bands = _runs_from_indices([i for i, d in enumerate(col_dens) if d > 0.016])
+        rows = sum(5 <= b - a <= 45 for a, b in r_bands)
+        cols = sum(5 <= b - a <= 45 for a, b in c_bands)
+        white = sum(1 for d in row_dens if d < 0.004) / h
+        vertical = sum(1 for d in col_dens if d < 0.004) / w
+        return rows >= 10 and rows > cols * 1.4 and white > 0.14 and white > vertical * 0.55
+
+    ink = np.asarray(image.crop(tuple(map(round, box))).convert("L")) < 170
+    if min(ink.shape) < 80:
+        return False
+
+    def strength(mask):
+        density = mask.mean(1)
+        bands = _runs(density > 0.016)
+        return sum(5 <= b - a <= 45 for a, b in bands), float((density < 0.004).mean())
+
+    rows, white = strength(ink)
+    cols, vertical = strength(ink.T)
+    return rows >= 10 and rows > cols * 1.4 and white > 0.14 and white > vertical * 0.55
+
+
+def regions(image, root, predict, *, recover=False):
     from parsing_agent.image_tables import _overlap
 
     found = []
@@ -88,6 +149,25 @@ def regions(image, root, predict):
     for k, s, b in predict(image, root, "detector"):
         if s >= 0.8 or (s >= 0.53 and not found and k == "table"):
             add(k, s, b)
+    if recover and found:
+        # Mask confident detections for one extra pass on sparse pages.
+        area = sum((b[2] - b[0]) * (b[3] - b[1]) for _, _, b, _ in found)
+        if area < 0.24 * image.width * image.height:
+            masked = image.copy()
+            for _, _, box, _ in found:
+                masked.paste("white", tuple(map(round, box)))
+            for k, s, b in predict(masked, root, "detector"):
+                if k == "table" and s >= 0.92:
+                    add(k, s, b)
+        found = [
+            (
+                "table" if k == "table rotated" and upright_evidence(image, b) else k,
+                s,
+                b,
+                axes,
+            )
+            for k, s, b, axes in found
+        ]
     if not found:
         w, h = image.size
         for x in (0, int(0.43 * w)):
@@ -186,7 +266,7 @@ def choose(raw, opts, *, decimal=False):
             if (
                 decimal
                 and clean.isdigit()
-                and re.fullmatch(r"\d+\.\d+", text)
+                and re.fullmatch(r"\d*\.\d+", text)
                 and text.replace(".", "") == clean
             ):
                 return text
@@ -286,6 +366,49 @@ def light_text(z):
     return " ".join(t for _, _, t in words if any(c.isalnum() for c in t))
 
 
+def _wrapped_lines(z):
+    """Require distinct baselines with comparable glyph heights."""
+    import numpy as np
+
+    if z.shape[0] < 15:
+        return []
+    ink = z < min(185, float(np.median(z)) - 45)
+    bands = _runs(ink.sum(1) >= 2)
+    if not 2 <= len(bands) <= 6:
+        return []
+    heights = [b - a + 1 for a, b in bands]
+    if min(heights) < 6 or max(heights) > 2 * min(heights):
+        return []
+    lines = []
+    for a, b in bands:
+        xs = np.flatnonzero(ink[a : b + 1].any(0))
+        if xs[-1] - xs[0] < b - a:
+            return []
+        lines.append(z[a : b + 1, xs[0] : xs[-1] + 1])
+    return lines
+
+
+def _wrapped_choice(original, reads):
+    if not reads or any(not t or score < 0.86 for t, score in reads):
+        return original
+    text = " ".join(t.strip() for t, _ in reads)
+    text = re.sub(r"(?<=[a-zA-Z]-) (?=[a-z])", "", text)
+
+    # Only extend a transcription when its existing words survive.
+    def key(s):
+        return "".join(s.casefold().split())
+
+    if key(original) == key(text):
+        return text if "- " in original else original
+    if re.search(r"\d", text + original):
+        return original
+    if len(text) < 8 or min(p for _, p in reads) < 0.93:
+        return original
+    if key(original) in key(text) or key(original).replace("—", "") == key(text):
+        return text
+    return original
+
+
 def enrich(table, crop, folder):
     import numpy as np
 
@@ -294,9 +417,10 @@ def enrich(table, crop, folder):
     from collections import Counter
 
     decimals = Counter(
-        c["column"] for c in table["cells"] if re.fullmatch(r"[+-]?\d+\.\d+", c["text"])
+        c["column"] for c in table["cells"] if re.fullmatch(r"[+-]?\d*\.\d+", c["text"])
     )
     pending = []
+    line_budget = 64
     budget = 10
     for cell in table["cells"]:
         x, y, r, b = map(round, cell["bbox"])
@@ -333,8 +457,19 @@ def enrich(table, crop, folder):
                 or (alt.isalpha() and len(alt) >= len(choice))
             ):
                 choice = alt
-        pending.append((cell, choice, opts, alt))
-    for cell, text, opts, alt in pending:
+        reads = []
+        if line_budget and not alt and not cell.get("split_from_baselines"):
+            lines = _wrapped_lines(z)
+            if lines and len(lines) <= line_budget:
+                line_budget -= len(lines)
+                reads = [_read(line, model, dictionary, 3) for line in lines]
+                updated = _wrapped_choice(choice, reads)
+                if updated != choice:
+                    choice = updated
+                else:
+                    reads = []
+        pending.append((cell, choice, opts, alt, reads))
+    for cell, text, opts, alt, reads in pending:
         cell["ocr"] = {
             "original": cell["text"],
             "alternatives": opts,
@@ -344,6 +479,8 @@ def enrich(table, crop, folder):
             if text in [t for t, _ in opts]
             else "normalized",
         }
+        if reads:
+            cell["ocr"].update(selection="lines", lines=reads)
         if alt:
             cell["ocr"]["inverted_tesseract"] = alt
             if text == alt:

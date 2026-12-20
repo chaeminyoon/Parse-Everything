@@ -198,8 +198,18 @@ def synchronize(candidate, previous=None):
         return candidate
     revision = Revision.build(candidate.content, old)
     metadata = dict(candidate.metadata)
-    if metadata.get("ir_content_sha256") not in (None, revision.digest):
-        metadata.pop("ir_elements", None)
+    if metadata.get("ir_elements") and metadata.get("ir_content_sha256") not in (
+        None,
+        revision.digest,
+    ):
+        from parsing_agent.table_ir import reconcile_ir_elements
+
+        reconciled = reconcile_ir_elements(metadata.get("ir_elements"), revision)
+        if reconciled is not None:
+            metadata["ir_elements"] = reconciled
+            metadata["ir_content_sha256"] = revision.digest
+        else:
+            metadata.pop("ir_elements", None)
     return replace(
         candidate, revision=revision, content=revision.render(), metadata=metadata
     )

@@ -166,6 +166,12 @@ def _post_response(
 
 
 def _extract_response_text(response_payload: dict[str, Any]) -> str:
+    # Support standard OpenAI-compatible /chat/completions payloads (local vLLM / MLX / Ollama)
+    choices = response_payload.get("choices")
+    if isinstance(choices, list) and choices:
+        msg = choices[0].get("message") if isinstance(choices[0], dict) else None
+        if isinstance(msg, dict) and isinstance(msg.get("content"), str) and msg["content"].strip():
+            return msg["content"].strip()
     output_items = response_payload.get("output") or []
     text_parts: list[str] = []
     for item in output_items:
@@ -634,27 +640,46 @@ class OpenAIVisualTableRecoverer:
             preferred_output_format=preferred_output_format,
             continuation_page_count=len(continuation_urls),
         )
-        response_payload = _post_response(
-            url=f"{self._base_url}/responses",
-            api_key=self._api_key,
-            payload={
-                "model": self._model,
-                "input": [
-                    {
-                        "role": "user",
-                        "content": [
-                            {"type": "input_text", "text": prompt},
-                            {"type": "input_image", "image_url": image_url, "detail": "high"},
-                        ]
-                        + [
-                            {"type": "input_image", "image_url": continuation_url, "detail": "high"}
-                            for continuation_url in continuation_urls
-                        ],
-                    }
-                ],
-            },
-            timeout_seconds=self._timeout_seconds,
-        )
+        use_chat_completions = bool(getattr(self, "_use_chat_completions", False))
+        if use_chat_completions:
+            chat_content: list[dict[str, Any]] = [
+                {"type": "text", "text": f"{_SYSTEM_PROMPT}\n\n{prompt}"},
+                {"type": "image_url", "image_url": {"url": image_url}},
+            ]
+            for continuation_url in continuation_urls:
+                chat_content.append({"type": "image_url", "image_url": {"url": continuation_url}})
+            response_payload = _post_response(
+                url=f"{self._base_url}/chat/completions",
+                api_key=self._api_key,
+                payload={
+                    "model": self._model,
+                    "temperature": 0.0,
+                    "messages": [{"role": "user", "content": chat_content}],
+                },
+                timeout_seconds=self._timeout_seconds,
+            )
+        else:
+            response_payload = _post_response(
+                url=f"{self._base_url}/responses",
+                api_key=self._api_key,
+                payload={
+                    "model": self._model,
+                    "input": [
+                        {
+                            "role": "user",
+                            "content": [
+                                {"type": "input_text", "text": prompt},
+                                {"type": "input_image", "image_url": image_url, "detail": "high"},
+                            ]
+                            + [
+                                {"type": "input_image", "image_url": continuation_url, "detail": "high"}
+                                for continuation_url in continuation_urls
+                            ],
+                        }
+                    ],
+                },
+                timeout_seconds=self._timeout_seconds,
+            )
         payload = _parse_recovery_payload(_extract_response_text(response_payload), table_label, page_number)
         markdown = _normalize_recovered_table_markup(str(payload.get("markdown") or "").strip())
         notes = payload.get("notes") or []
@@ -887,14 +912,26 @@ class OpenAIVisualTableRecoverer:
 def build_default_visual_table_recoverer(config: WorkflowConfig) -> OpenAIVisualTableRecoverer | None:
     if not config.visual_table_recovery_enabled:
         return None
-    if not config.visual_table_recovery_model or not config.judge_api_key:
-        return None
-    return OpenAIVisualTableRecoverer(
-        model=config.visual_table_recovery_model,
-        api_key=config.judge_api_key,
-        base_url=config.judge_base_url,
-        timeout_seconds=config.visual_table_recovery_timeout_seconds,
-        max_tables_per_round=config.visual_table_recovery_max_tables,
-        detection_provider=config.visual_table_detection_provider,
-        crop_padding=config.visual_table_crop_padding,
-    )
+    if config.judge_api_key and config.visual_table_recovery_model:
+        return OpenAIVisualTableRecoverer(
+            model=config.visual_table_recovery_model,
+            api_key=config.judge_api_key,
+            base_url=config.judge_base_url,
+            timeout_seconds=config.visual_table_recovery_timeout_seconds,
+            max_tables_per_round=config.visual_table_recovery_max_tables,
+            detection_provider=config.visual_table_detection_provider,
+            crop_padding=config.visual_table_crop_padding,
+        )
+    if config.ocr_vlm_base_url and (config.ocr_vlm_model or config.visual_table_recovery_model):
+        recoverer = OpenAIVisualTableRecoverer(
+            model=config.ocr_vlm_model or config.visual_table_recovery_model or "local-vlm",
+            api_key=config.judge_api_key or "EMPTY",
+            base_url=config.ocr_vlm_base_url,
+            timeout_seconds=config.visual_table_recovery_timeout_seconds,
+            max_tables_per_round=config.visual_table_recovery_max_tables,
+            detection_provider=config.visual_table_detection_provider,
+            crop_padding=config.visual_table_crop_padding,
+        )
+        recoverer._use_chat_completions = True  # type: ignore[attr-defined]
+        return recoverer
+    return None

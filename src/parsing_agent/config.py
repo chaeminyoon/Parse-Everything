@@ -255,6 +255,12 @@ class WorkflowConfig:
     image_table_ocr_lang: str | None = field(
         default_factory=lambda: os.getenv("PARSING_AGENT_IMAGE_TABLE_OCR_LANG") or None
     )
+    image_table_inline_recovery: bool = field(
+        default_factory=lambda: _env_flag("PARSING_AGENT_IMAGE_TABLE_INLINE_RECOVERY", True)
+    )
+    domain_table_plugins_enabled: bool = field(
+        default_factory=lambda: _env_flag("PARSING_AGENT_DOMAIN_TABLE_PLUGINS_ENABLED", True)
+    )
     emit_document_ir: bool = field(
         default_factory=lambda: _env_flag("PARSING_AGENT_EMIT_DOCUMENT_IR", True)
     )
@@ -281,3 +287,10 @@ class WorkflowConfig:
         default_factory=lambda: float(os.getenv("PARSING_AGENT_PANEL_TOLERANCE", "7"))
     )
     vision_page_retry: bool = False
+    learned_layout_dir: str | None = None
+    scan_recognizer: str | None = None
+    scan_gate: str | None = None
+    recover_tables: bool = False
+    region_vision: bool = False
+    region_ocr: bool = False
+    region_ocr_limit: int = 8
