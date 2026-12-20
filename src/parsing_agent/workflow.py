@@ -119,6 +119,8 @@ class WorkflowRunner:
             self._config.result_cache_enabled
             and not self._config.image_table_models
             and not self._config.region_ocr
+            and not self._config.learned_layout_dir
+            and not self._config.scan_recognizer
         ):
             cached = lookup_cached_result(
                 resolved_input,
@@ -205,6 +207,7 @@ class WorkflowRunner:
                     max_pages=self._config.image_table_max_pages,
                     max_tables=self._config.image_table_max_tables,
                     ocr_lang=self._config.image_table_ocr_lang,
+                    recover=self._config.recover_tables,
                 )
             except Exception as exc:  # Preserve the primary parse.
                 result.report["image_tables"] = {
@@ -267,6 +270,8 @@ class WorkflowRunner:
             self._config.result_cache_enabled
             and not self._config.image_table_models
             and not self._config.region_ocr
+            and not self._config.learned_layout_dir
+            and not self._config.scan_recognizer
         ):
             store_cached_result(
                 resolved_input,

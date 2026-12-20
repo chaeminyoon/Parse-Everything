@@ -724,6 +724,7 @@ def run_tesseract_ocr(
 
             from parsing_agent.pdf_context import _FITZ_LOCK
 
+            word_review = []
             modes: list[int] = []
             page_texts: list[str] = []
             all_words: list[dict[str, Any]] = []
@@ -751,6 +752,26 @@ def run_tesseract_ocr(
                         resolved_langs,
                         config.ocr_timeout_seconds,
                     )
+                    if config.scan_recognizer and resolved_langs == "eng":
+                        from parsing_agent.scan_recognition import recognize
+
+                        try:
+                            st = recognize(
+                                img_path, st, config.scan_recognizer, config.scan_gate
+                            )
+                            word_review.append(
+                                {
+                                    "page": p_no,
+                                    "retried": st.get("word_retries", 0),
+                                    "changed": st.get("word_changes", 0),
+                                }
+                            )
+                        except Exception as error:  # noqa: BLE001 - optional inference failure
+                            if not config.ocr_fail_open:
+                                raise
+                            word_review.append(
+                                {"page": p_no, "error": type(error).__name__}
+                            )
                     modes.append(selected)
                     if st["text"]:
                         page_texts.append(f"<!-- page {p_no} -->\n\n{st['text']}")
@@ -767,6 +788,7 @@ def run_tesseract_ocr(
             stats_summary: dict[str, Any] = {
                 "ocr_page_count": len(rendered_pages),
                 "ocr_segmentation_modes": modes,
+                "ocr_word_review": word_review,
                 "ocr_block_count": total_blocks,
                 "ocr_word_count": word_count,
                 "ocr_mean_confidence": mean_conf,

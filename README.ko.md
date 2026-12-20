@@ -309,6 +309,8 @@ ir_path = artifacts["document_ir"]                 # outputs/demo/dredging_plan.
 
 [영역별 처리와 오답 분석](benchmarks/results/region_routing.md) · 같은 표 이미지 25장에 검색 가능한 PDF 캡션을 추가한 실험에서 관계 일치가 145건 중 64건에서 79건으로 늘었습니다. fast-pdf 본문에서 텍스트가 없는 이미지 영역은 `--region-ocr`로 읽을 수 있습니다.
 
+[모델별 평가와 실행 방법](benchmarks/results/model_pipeline.md) · 선택형 레이아웃 분석으로 제외 문구 검사가 515건 중 216건에서 338건으로 늘었습니다. 추가 표 이미지 25쪽에서 관계 일치는 171건 중 87건에서 89건으로 늘었습니다.
+
 ### 문서 보존과 검토 기준
 
 저장소의 합성 PDF 6건에서 텍스트 오류율과 제목 F1을 평가하고, 그중 표가 있는 4건에서 TEDS를 계산합니다. 실제 사용자 문서의 정확도는 별도 측정이 필요합니다.

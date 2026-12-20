@@ -18,7 +18,7 @@ from benchmarks.independent_pages import (
 from parsing_agent.ocr import run_tesseract_ocr
 
 
-def measure(root, scans=False):
+def measure(root, scans=False, **options):
     tests = labels(root)
     original = MANIFEST.read_text().splitlines()
     if scans:
@@ -29,6 +29,7 @@ def measure(root, scans=False):
         if len(keys) != len(original) + len(names):
             raise ValueError("Repeated source")
     config = WorkflowConfig(
+        **options,
         ocr_enabled=scans,
         ocr_languages="eng",
         ocr_fail_open=False,
@@ -77,5 +78,8 @@ if __name__ == "__main__":
     cli = argparse.ArgumentParser()
     cli.add_argument("root", type=Path)
     cli.add_argument("--scans", action="store_true")
+    cli.add_argument("--scan-recognizer")
+    cli.add_argument("--scan-gate")
+    cli.add_argument("--learned-layout-dir")
     args = cli.parse_args()
-    print(json.dumps(measure(args.root, args.scans), indent=2))
+    print(json.dumps(measure(**vars(args)), indent=2))

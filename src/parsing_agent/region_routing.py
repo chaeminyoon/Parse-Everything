@@ -30,6 +30,58 @@ def image_route(box, page_area, protected):
     return RegionRoute("tesseract", "uncovered_image")
 
 
+def needs_review(stats, config):
+    return (
+        not stats["text"].strip()
+        or stats["mean_confidence"] < config.ocr_min_confidence
+        or stats["low_confidence_word_ratio"] > config.ocr_max_low_conf_word_ratio
+        or "<!--" in stats["text"]
+    )
+
+
+def retry_crop(target, folder, stats, config):
+    """Opt-in only. Never use the judge's credentials or an implicit provider."""
+    import re
+    from dataclasses import replace
+    from difflib import SequenceMatcher
+
+    from parsing_agent.ocr import run_vlm_ocr
+
+    if not config.region_vision or not needs_review(stats, config):
+        return stats
+    if not config.ocr_vlm_base_url:
+        return {**stats, "vision": "not_configured"}
+    raw = stats["text"].strip()
+    if not raw:
+        return {**stats, "vision": "no_evidence"}
+    response = run_vlm_ocr(
+        input_path=target,
+        output_dir=folder,
+        config=replace(config, judge_api_key=None),
+        page_count=1,
+    )
+    text = (response.text or "").strip()
+    score = response.metadata.get("ocr_mean_confidence", 0)
+
+    def numbers(value):
+        return re.findall(r"[(]?[+−-]?\d+(?:[.,]\d+)*%?[)]?", value)
+
+    if (
+        not response.applied
+        or not text
+        or score < max(0.92, config.ocr_min_confidence)
+        or response.metadata.get("ocr_illegible_count")
+        or "<" in text
+        or "![" in text
+        or "[illegible]" in text.lower()
+        or numbers(text) != numbers(raw)
+        or len(text) > 2 * len(raw)
+        or SequenceMatcher(None, raw.casefold(), text.casefold()).ratio() < 0.6
+    ):
+        return {**stats, "vision": "rejected"}
+    return {**stats, "vision": "accepted", "text": text, "vision_confidence": score}
+
+
 def read_crop(path, number, box, config):
     from pathlib import Path
     from tempfile import TemporaryDirectory
@@ -52,7 +104,10 @@ def read_crop(path, number, box, config):
             page.get_pixmap(
                 clip=clip, matrix=fitz.Matrix(scale, scale), alpha=False
             ).save(str(target))
-        return _read_scan(target, 3, command, languages, config.ocr_timeout_seconds)
+        stats, mode = _read_scan(
+            target, 3, command, languages, config.ocr_timeout_seconds
+        )
+        return retry_crop(target, Path(tmp), stats, config), mode
 
 
 def route_images(path, profile, lines, tables, config, trace):
@@ -84,12 +139,13 @@ def route_images(path, profile, lines, tables, config, trace):
             continue
         text = stats["text"].strip()
         event.update(confidence=stats["mean_confidence"], segmentation=mode)
-        if (
-            not text
-            or stats["mean_confidence"] < config.ocr_min_confidence
-            or stats["low_confidence_word_ratio"] > config.ocr_max_low_conf_word_ratio
-            or "<!--" in text
-        ):
+        if "vision" in stats:
+            event["vision"] = stats["vision"]
+        if stats.get("vision") == "accepted":
+            event.update(
+                selected="vision", vision_confidence=stats["vision_confidence"]
+            )
+        elif needs_review(stats, config):
             event["status"] = "rejected"
             continue
         event["status"] = "accepted"

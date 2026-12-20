@@ -141,10 +141,11 @@ def summarize(records, tests, expected=1000):
     }
 
 
-def measure(root, names):
+def measure(root, names, layout_dir=None):
     import pymupdf4llm
 
     cfg = WorkflowConfig(
+        learned_layout_dir=layout_dir,
         ocr_enabled=False,
         langsmith_tracing=False,
         judge_api_key=None,
@@ -198,8 +199,10 @@ if __name__ == "__main__":
     cli = argparse.ArgumentParser()
     cli.add_argument("root", type=Path)
     cli.add_argument("output", type=Path)
+    cli.add_argument("--learned-layout-dir")
     args = cli.parse_args()
     summary = summarize(
-        measure(args.root, MANIFEST.read_text().splitlines()), labels(args.root)
+        measure(args.root, MANIFEST.read_text().splitlines(), args.learned_layout_dir),
+        labels(args.root),
     )
     args.output.write_text(json.dumps(summary, indent=2) + "\n")

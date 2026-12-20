@@ -414,7 +414,16 @@ def _regions(image, root, cropped):
     return sorted(result, key=lambda t: (t[2][1], t[2][0]))
 
 
-def analyze(path, root, *, max_pages=5, max_tables=10, cropped=False, ocr_lang=None):
+def analyze(
+    path,
+    root,
+    *,
+    max_pages=5,
+    max_tables=10,
+    cropped=False,
+    ocr_lang=None,
+    recover=False,
+):
     """Detect in rendered pixels, then assign PDF words or optional local OCR tokens."""
     import fitz
     from PIL import Image
@@ -457,7 +466,11 @@ def analyze(path, root, *, max_pages=5, max_tables=10, cropped=False, ocr_lang=N
             ):
                 from parsing_agent.english_cells import regions
 
-                candidates = regions(image, root, _predict)
+                candidates = (
+                    regions(image, root, _predict, recover=True)
+                    if recover
+                    else regions(image, root, _predict)
+                )
             else:
                 candidates = [(*r, None) for r in _regions(image, root, cropped)]
             for kind, score, box, axes in candidates:
@@ -610,6 +623,7 @@ def main():
     parser.add_argument("--download", action="store_true")
     parser.add_argument("--download-english", action="store_true")
     parser.add_argument("--download-korean", action="store_true")
+    parser.add_argument("--recover-tables", action="store_true")
     parser.add_argument("--cropped", action="store_true")
     parser.add_argument("--ocr-lang")
     parser.add_argument("--max-pages", type=int, default=5)
@@ -631,6 +645,7 @@ def main():
             args.input,
             args.models,
             cropped=args.cropped,
+            recover=args.recover_tables,
             ocr_lang=args.ocr_lang,
             max_pages=args.max_pages,
             max_tables=args.max_tables,

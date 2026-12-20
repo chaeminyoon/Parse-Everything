@@ -309,6 +309,8 @@ After reviewing errors, we reran both groups. Relationship matches rose to 131/1
 
 [Region routing and error analysis](benchmarks/results/region_routing.md) · On the same 25 images wrapped in PDFs with searchable captions, relationship matches increased from 64 to 79 of 145. Use `--region-ocr` for local OCR of uncovered images in fast-pdf.
 
+[Model evaluation and commands](benchmarks/results/model_pipeline.md) · Optional layout analysis improved header and footer exclusion from 216 to 338 of 515 checks. A second table pass improved relationship matches from 87 to 89 of 171 on another 25 images.
+
 ### Reproducible checks
 
 The six generated reference PDFs measure text and heading recovery. Four contain reference tables for TEDS. Results on these fixtures do not estimate field accuracy.

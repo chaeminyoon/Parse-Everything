@@ -69,7 +69,25 @@ def form_grid(axes, x, y):
     return items
 
 
-def regions(image, root, predict):
+def upright_evidence(image, box):
+    """Veto rotation only for repeated horizontal baselines with clear whitespace."""
+    import numpy as np
+
+    ink = np.asarray(image.crop(tuple(map(round, box))).convert("L")) < 170
+    if min(ink.shape) < 80:
+        return False
+
+    def strength(mask):
+        density = mask.mean(1)
+        bands = _runs(density > 0.016)
+        return sum(5 <= b - a <= 45 for a, b in bands), float((density < 0.004).mean())
+
+    rows, white = strength(ink)
+    cols, vertical = strength(ink.T)
+    return rows >= 10 and rows > cols * 1.4 and white > 0.14 and white > vertical * 0.55
+
+
+def regions(image, root, predict, *, recover=False):
     from parsing_agent.image_tables import _overlap
 
     found = []
@@ -88,6 +106,25 @@ def regions(image, root, predict):
     for k, s, b in predict(image, root, "detector"):
         if s >= 0.8 or (s >= 0.53 and not found and k == "table"):
             add(k, s, b)
+    if recover and found:
+        # Mask confident detections for one extra pass on sparse pages.
+        area = sum((b[2] - b[0]) * (b[3] - b[1]) for _, _, b, _ in found)
+        if area < 0.24 * image.width * image.height:
+            masked = image.copy()
+            for _, _, box, _ in found:
+                masked.paste("white", tuple(map(round, box)))
+            for k, s, b in predict(masked, root, "detector"):
+                if k == "table" and s >= 0.92:
+                    add(k, s, b)
+        found = [
+            (
+                "table" if k == "table rotated" and upright_evidence(image, b) else k,
+                s,
+                b,
+                axes,
+            )
+            for k, s, b, axes in found
+        ]
     if not found:
         w, h = image.size
         for x in (0, int(0.43 * w)):

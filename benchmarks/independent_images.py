@@ -123,12 +123,15 @@ if __name__ == "__main__":
         action="store_true",
         help="Wrap each raster in a PDF with a native caption.",
     )
+    cli.add_argument("--recover-tables", action="store_true")
     args = cli.parse_args()
     print(
         json.dumps(
             evaluate(
                 args.root,
-                lambda _, png: analyze(png, args.models, ocr_lang="eng"),
+                lambda _, png: analyze(
+                    png, args.models, ocr_lang="eng", recover=args.recover_tables
+                ),
                 offset=args.offset,
                 captioned=args.captioned_pdf,
             ),

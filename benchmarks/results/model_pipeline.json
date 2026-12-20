@@ -1,0 +1,171 @@
+{
+  "revision": "54a96a6fb6a2bd3b297e59869491db4d3625b711",
+  "baseline": "fa0cc8d86f4f7699328227b2a645746925417a76",
+  "native": {
+    "cell_text": {
+      "total": 853,
+      "before": 683,
+      "after": 683
+    },
+    "absent": {
+      "total": 515,
+      "before": 216,
+      "after": 338,
+      "gain": 123,
+      "loss": 1
+    },
+    "present": {
+      "total": 290,
+      "before": 15,
+      "after": 16,
+      "gain": 1
+    },
+    "order": {
+      "total": 448,
+      "before": 126,
+      "after": 132,
+      "loss": 4,
+      "gain": 10
+    }
+  },
+  "tables": {
+    "50": {
+      "before": {
+        "pages": 25,
+        "detected": 25,
+        "warnings": 1,
+        "checks": 145,
+        "cell": 101,
+        "linked": 82,
+        "failed_target_missing": 44,
+        "failed_related_text_missing": 15,
+        "failed_relation_or_occurrence": 4
+      },
+      "after": {
+        "pages": 25,
+        "detected": 25,
+        "warnings": 1,
+        "checks": 145,
+        "cell": 107,
+        "linked": 86,
+        "failed_target_missing": 38,
+        "failed_related_text_missing": 16,
+        "failed_relation_or_occurrence": 5
+      },
+      "delta": {
+        "cell_gain": 6,
+        "linked_gain": 4
+      }
+    },
+    "75": {
+      "before": {
+        "pages": 25,
+        "detected": 25,
+        "warnings": 1,
+        "checks": 171,
+        "cell": 109,
+        "linked": 87,
+        "failed_related_text_missing": 15,
+        "failed_target_missing": 62,
+        "failed_relation_or_occurrence": 6,
+        "failed_different_tables": 1
+      },
+      "after": {
+        "pages": 25,
+        "detected": 25,
+        "warnings": 1,
+        "checks": 171,
+        "cell": 112,
+        "linked": 89,
+        "failed_related_text_missing": 16,
+        "failed_target_missing": 59,
+        "failed_relation_or_occurrence": 6,
+        "failed_different_tables": 1
+      },
+      "delta": {
+        "cell_gain": 3,
+        "linked_gain": 2
+      }
+    }
+  },
+  "additional": {
+    "before": {
+      "order": 3,
+      "present": 0,
+      "absent": 23,
+      "cell_text": 19
+    },
+    "after": {
+      "pages": 44,
+      "pages_with_checks": 27,
+      "nonempty": 36,
+      "checks": {
+        "absent": 48,
+        "order": 32,
+        "present": 16,
+        "cell_text": 28
+      },
+      "passed": {
+        "absent": 37,
+        "order": 5,
+        "present": 0,
+        "cell_text": 19
+      }
+    }
+  },
+  "scan_gate": {
+    "training": {
+      "present": {
+        "total": 150,
+        "baseline": 19,
+        "fixed": 22,
+        "trained": 22,
+        "fixed_gain": 4,
+        "fixed_loss": 1
+      },
+      "order": {
+        "total": 95,
+        "baseline": 8,
+        "fixed": 9,
+        "trained": 9,
+        "fixed_gain": 2,
+        "fixed_loss": 1
+      },
+      "absent": {
+        "total": 14,
+        "baseline": 9,
+        "fixed": 9,
+        "trained": 9,
+        "fixed_gain": 0,
+        "fixed_loss": 0
+      }
+    },
+    "validation": {
+      "present": {
+        "total": 80,
+        "baseline": 11,
+        "fixed": 12,
+        "trained": 11,
+        "fixed_gain": 2,
+        "fixed_loss": 1
+      },
+      "order": {
+        "total": 47,
+        "baseline": 5,
+        "fixed": 6,
+        "trained": 6,
+        "fixed_gain": 1,
+        "fixed_loss": 0
+      },
+      "absent": {
+        "total": 17,
+        "baseline": 14,
+        "fixed": 14,
+        "trained": 14,
+        "fixed_gain": 0,
+        "fixed_loss": 0
+      }
+    }
+  },
+  "training_pairs": 45
+}

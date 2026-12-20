@@ -1583,6 +1583,10 @@ class FastPdfParserAdapter(ParserAdapter):
         borderless_table_count = 0
         stitched_table_count = 0
         multicolumn_pages: list[int] = []
+        from parsing_agent import learned_layout
+
+        layout_pages = learned_layout.load(source.path, config.learned_layout_dir)
+        ranked_pages = []
         separated_notes = []
         region_trace = []
         heavy_pages: list[int] = list(ctx.heavy_page_numbers)
@@ -1741,6 +1745,13 @@ class FastPdfParserAdapter(ParserAdapter):
 
             all_lines = [line for block in cached_blocks for line in block.lines]
             notes = margin_notes(all_lines, profile.height, body_font_size)
+            regions = layout_pages.get(str(page_index), [])
+            if regions:
+                notes.update(
+                    learned_layout.furniture(
+                        all_lines, regions, profile.height, body_font_size
+                    )
+                )
             page_non_table_lines: list[object] = []
             for block in cached_blocks:
                 rect = fitz.Rect(block.bbox)
@@ -1800,6 +1811,14 @@ class FastPdfParserAdapter(ParserAdapter):
                     toc_level_map,
                     running_furniture=running_furniture,
                 )
+                if (
+                    h_level
+                    and regions
+                    and not is_bold
+                    and line_text.lower() not in toc_level_map
+                    and learned_layout.inside_paragraph(line_bbox, regions)
+                ):
+                    h_level = 0
                 if h_level > 0:
                     if prev_heading_level > 0 and h_level > prev_heading_level + 1:
                         h_level = prev_heading_level + 1
@@ -1872,6 +1891,11 @@ class FastPdfParserAdapter(ParserAdapter):
                     is_multicolumn=profile.is_multicolumn,
                 )
             )
+            if regions:
+                ranked = learned_layout.rank(ordered, regions)
+                if ranked != ordered:
+                    ranked_pages.append(page_index)
+                ordered = ranked
             ordered = _merge_consecutive_prose_elements(
                 ordered,
                 page_width=profile.width,
@@ -2029,6 +2053,7 @@ class FastPdfParserAdapter(ParserAdapter):
                     "borderless_tables_already_applied": True,
                     "multicolumn_pages": multicolumn_pages,
                     "margin_notes": separated_notes,
+                    "learned_order_pages": ranked_pages,
                     "region_routes": region_trace,
                     "heavy_pages": sorted(set(heavy_pages)),
                     "layout_engine": "pymupdf-fast",
