@@ -1154,6 +1154,8 @@ def _flatten_merged_table_rows(
     cells: list[object],
     row_count: int,
     col_count: int,
+    *,
+    header_paths: list[list[str]] | None = None,
 ) -> list[list[str]]:
     """Normalize merged cells and multi-row headers into clean rectangular rows.
 
@@ -1203,14 +1205,16 @@ def _flatten_merged_table_rows(
                     if not grid[rr][c0]:
                         grid[rr][c0] = anchor_val
 
-    # Follow explicit horizontal groups through up to three header tiers.
+    # Follow verified header groups. Bound traversal on large forms.
     depth = 1
-    for level in range(min(2, len(grid) - 2)):
+    for level in range(min(7, len(grid) - 2)):
         groups = [
             (c, span[1])
             for (r, c), span in spans.items()
             if r == level and span and 1 < span[1] <= 6
         ]
+        if level >= 2 and not groups:
+            break
         parent, child = grid[level], grid[level + 1]
         if not groups and (level or not any(not cell for cell in parent[1:])):
             break
@@ -1245,6 +1249,11 @@ def _flatten_merged_table_rows(
                 if not parent[c] and len(parent[c - 1]) <= 80:
                     parent[c] = parent[c - 1]
         depth += 1
+    if header_paths is not None:
+        header_paths.extend(
+            list(dict.fromkeys(v for v in column if v))
+            for column in zip(*grid[:depth], strict=True)
+        )
     if depth > 1:
         header = [
             " / ".join(dict.fromkeys(v for v in column if v))
@@ -1644,11 +1653,13 @@ class FastPdfParserAdapter(ParserAdapter):
                     if page_index not in heavy_pages:
                         heavy_pages.append(page_index)
 
+                header_paths = []
                 normalized_rows = _flatten_merged_table_rows(
                     cached_tbl.rows,
                     cached_tbl.cells,
                     cached_tbl.row_count,
                     cached_tbl.col_count,
+                    header_paths=header_paths,
                 )
                 if not normalized_rows:
                     continue
@@ -1672,6 +1683,7 @@ class FastPdfParserAdapter(ParserAdapter):
                     "rows": normalized_rows,
                     "raw_rows": cached_tbl.rows,
                     "source_cells": physical_cells(raw_table),
+                    "header_paths": header_paths if not links and len(header_paths) == col_cnt else [],
                     "cells": cached_tbl.cells,
                     "raw_row_count": cached_tbl.row_count,
                     "col_count": col_cnt,
@@ -1895,6 +1907,7 @@ class FastPdfParserAdapter(ParserAdapter):
                         if original.caption:
                             relation = original
                     if relation.operations:
+                        payload.pop("header_paths", None)
                         payload["rows"] = relation.rows
                         payload["col_count"] = len(relation.rows[0])
                         payload["table_operations"] = list(relation.operations)
@@ -1903,6 +1916,8 @@ class FastPdfParserAdapter(ParserAdapter):
                 split = split_unit(payload["rows"], page_blocks, payload["bbox"])
                 if split:
                     unit, payload["rows"] = split
+                    payload.pop("header_paths", None)
+                    payload["table_operations"] = ["split_unit"]
                     if not any(e[4] == "text" and unit.text in e[5] for e in elements):
                         x, y, x1, y1 = unit.bbox
                         elements.append((y, x, y1, x1, "text", unit.text))
@@ -2021,6 +2036,23 @@ class FastPdfParserAdapter(ParserAdapter):
                         row_count=entry["raw_row_count"],
                         col_count=entry["col_count"],
                     )
+                elif (
+                    config.layout_first_table_format.lower() == "markdown"
+                    and len(entry["pages"]) == 1
+                    and not entry.get("period_columns") and not entry.get("table_operations")
+                    and entry.get("raw_rows")
+                    and any(None in row for row in entry["raw_rows"])
+                    # Keep synchronized multiline rows expanded.
+                    and not any(
+                        all(len(str(v or "").splitlines()) > 1 for v in row)
+                        for row in entry["raw_rows"]
+                    )
+                    and len(entry["raw_rows"]) >= len(rows)
+                    and all(len(r) == len(entry["raw_rows"][0]) for r in entry["raw_rows"])
+                ):
+                    # Keep each printed anchor once. The IR retains expanded
+                    # labels for retrieval without rewriting the source cells.
+                    rendered = _rows_to_markdown(entry["raw_rows"])
                 else:
                     rendered = _rows_to_markdown(rows)
                 if rendered:
@@ -2031,7 +2063,7 @@ class FastPdfParserAdapter(ParserAdapter):
                         {
                             "kind": "table",
                             "table_id": entry["table_id"],
-                            **{k: entry[k] for k in ("source_cells", "unit_caption", "table_operations") if entry.get(k)},
+                            **{k: entry[k] for k in ("source_cells", "unit_caption", "table_operations", "header_paths") if entry.get(k)},
                             **(
                                 {
                                     "period_columns": entry["period_columns"],

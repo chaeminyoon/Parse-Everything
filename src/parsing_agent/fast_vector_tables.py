@@ -164,11 +164,19 @@ def _implicit_rules(horizontal, vertical):
     """
     if len(vertical) < 12:
         return []
+    # Exporters leave sub-point gaps between successive pen strokes.
+    # Snap endpoints to the first edge, avoiding transitive drift.
+    endpoints = {}
+    anchor = None
+    for y in sorted({v for _, a, b in vertical for v in (a, b)}):
+        if anchor is None or y - anchor > 0.5:
+            anchor = y
+        endpoints[y] = anchor
     bands = {}
     for x, top, bottom in vertical:
         # Quantize only for matching. PDF coordinates are points.
         if bottom - top >= 9:
-            bands.setdefault((round(top, 1), round(bottom, 1)), set()).add(round(x, 1))
+            bands.setdefault((endpoints[top], endpoints[bottom]), set()).add(round(x, 1))
     starts = {}
     for (top, bottom), xs in bands.items():
         if len(xs) >= 4:
@@ -344,7 +352,7 @@ def extract_fast_vector_tables(
     for x, top, bottom in v_segs:
         walls.setdefault(x, []).append((top, bottom))
     joined = [(x, a, b) for x, intervals in walls.items()
-              for a, b in _merge_intervals(intervals, gap=0.1)]
+              for a, b in _merge_intervals(intervals, gap=0.5)]
     candidate, _ = _extract_grid(page_dict, h_segs + inferred, joined, page)
     if (_numeric_cells(original) < _numeric_cells(candidate)
             and all(any(_covers(old.bbox, new.bbox) for new in candidate) for old in original)):
