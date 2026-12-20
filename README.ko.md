@@ -305,6 +305,8 @@ ir_path = artifacts["document_ir"]                 # outputs/demo/dredging_plan.
 
 [전후 비교](benchmarks/results/english_cells.json) · [공개 PDF 1,000쪽과 읽기 순서 평가](benchmarks/results/independent.md) · [한국어 재무표 결과](benchmarks/results/korean_images.json)
 
+[PDF와 이미지 추가 평가](benchmarks/results/generalization.md)에서 기존 표본의 읽기 순서 검사 통과 건수는 448개 중 99개에서 126개로 늘었습니다. 이미지 표 25쪽을 추가로 평가한 결과 관계 일치는 145개 중 81개에서 82개로 늘었습니다.
+
 ### 문서 보존과 검토 기준
 
 저장소의 합성 PDF 6건에서 텍스트 오류율과 제목 F1을 평가하고, 그중 표가 있는 4건에서 TEDS를 계산합니다. 실제 사용자 문서의 정확도는 별도 측정이 필요합니다.

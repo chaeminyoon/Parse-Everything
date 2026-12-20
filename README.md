@@ -305,6 +305,8 @@ After reviewing errors, we reran both groups. Relationship matches rose to 131/1
 
 [Paired results](benchmarks/results/english_cells.json) · [1,000 public PDF pages and reading order](benchmarks/results/independent.md) · [Korean financial tables](benchmarks/results/korean_images.json)
 
+[PDF and image evaluation](benchmarks/results/generalization.md) · Reading-order checks rose from 99 to 126 of 448 on the existing sample. On 25 additional image-table pages, relationship matches rose from 81 to 82 of 145.
+
 ### Reproducible checks
 
 The six generated reference PDFs measure text and heading recovery. Four contain reference tables for TEDS. Results on these fixtures do not estimate field accuracy.

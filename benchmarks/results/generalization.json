@@ -1,0 +1,185 @@
+{
+  "revision": "54a96a6fb6a2bd3b297e59869491db4d3625b711",
+  "base_commit": "93d4c5d201abc418d0b2e5e3ad3c7ef97a349962",
+  "native": {
+    "pages": 1000,
+    "pages_with_checks": 539,
+    "input_sha256": "6167b05529bbebb98a94dc4c59bfb3029afa6653f93f52505c109ffbba62abb5",
+    "results": {
+      "nonempty": {
+        "total": 1000,
+        "baseline": 890,
+        "new": 890,
+        "pymupdf4llm": 878,
+        "poppler": 890,
+        "gained": 0,
+        "lost": 0
+      },
+      "order": {
+        "total": 448,
+        "baseline": 99,
+        "new": 126,
+        "pymupdf4llm": 93,
+        "poppler": 24,
+        "gained": 27,
+        "lost": 0
+      },
+      "present": {
+        "total": 290,
+        "baseline": 9,
+        "new": 15,
+        "pymupdf4llm": 12,
+        "poppler": 8,
+        "gained": 6,
+        "lost": 0
+      },
+      "absent": {
+        "total": 515,
+        "baseline": 167,
+        "new": 216,
+        "pymupdf4llm": 217,
+        "poppler": 137,
+        "gained": 49,
+        "lost": 0
+      },
+      "cell_text": {
+        "total": 853,
+        "baseline": 683,
+        "new": 683,
+        "pymupdf4llm": 564,
+        "poppler": 667,
+        "gained": 0,
+        "lost": 0
+      }
+    }
+  },
+  "additional": {
+    "pages": 44,
+    "pages_with_checks": 27,
+    "input_sha256": "c30d16194c3c8778400de50f8169cc0e058285dd83539f1f7982e915fe84aedb",
+    "results": {
+      "nonempty": {
+        "total": 44,
+        "baseline": 36,
+        "new": 36,
+        "gained": 0,
+        "lost": 0
+      },
+      "order": {
+        "total": 32,
+        "baseline": 1,
+        "new": 3,
+        "gained": 2,
+        "lost": 0
+      },
+      "present": {
+        "total": 16,
+        "baseline": 0,
+        "new": 0,
+        "gained": 0,
+        "lost": 0
+      },
+      "absent": {
+        "total": 48,
+        "baseline": 20,
+        "new": 23,
+        "gained": 3,
+        "lost": 0
+      },
+      "cell_text": {
+        "total": 28,
+        "baseline": 19,
+        "new": 19,
+        "gained": 0,
+        "lost": 0
+      }
+    }
+  },
+  "image": {
+    "0": {
+      "baseline": {
+        "pages": 25,
+        "detected": 25,
+        "warnings": 0,
+        "checks": 139,
+        "cell": 137,
+        "linked": 131
+      },
+      "new": {
+        "pages": 25,
+        "detected": 25,
+        "warnings": 0,
+        "checks": 139,
+        "cell": 137,
+        "linked": 131
+      },
+      "changes": {}
+    },
+    "25": {
+      "baseline": {
+        "pages": 25,
+        "detected": 25,
+        "warnings": 0,
+        "checks": 116,
+        "cell": 90,
+        "linked": 81
+      },
+      "new": {
+        "pages": 25,
+        "detected": 25,
+        "warnings": 0,
+        "checks": 116,
+        "cell": 93,
+        "linked": 85
+      },
+      "changes": {
+        "linked_gain": 4,
+        "cell_gain": 3
+      }
+    },
+    "50": {
+      "baseline": {
+        "pages": 25,
+        "detected": 25,
+        "warnings": 1,
+        "checks": 145,
+        "cell": 101,
+        "linked": 81
+      },
+      "new": {
+        "pages": 25,
+        "detected": 25,
+        "warnings": 1,
+        "checks": 145,
+        "cell": 101,
+        "linked": 82
+      },
+      "changes": {
+        "linked_gain": 1
+      }
+    }
+  },
+  "scan_ocr": {
+    "pages": 80,
+    "old_pixels": 3382200171,
+    "old_nonempty": 80,
+    "new_pixels": 547086121,
+    "new_nonempty": 80,
+    "present": 230,
+    "present_old": 22,
+    "present_new": 30,
+    "order": 142,
+    "order_old": 9,
+    "order_new": 13,
+    "absent": 31,
+    "absent_old": 27,
+    "absent_new": 23,
+    "retry": 56,
+    "single_block_selected": 32,
+    "present_loss": 2,
+    "present_gain": 10,
+    "absent_loss": 4,
+    "order_gain": 5,
+    "order_loss": 1
+  }
+}

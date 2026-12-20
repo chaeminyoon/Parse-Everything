@@ -186,7 +186,7 @@ def choose(raw, opts, *, decimal=False):
             if (
                 decimal
                 and clean.isdigit()
-                and re.fullmatch(r"\d+\.\d+", text)
+                and re.fullmatch(r"\d*\.\d+", text)
                 and text.replace(".", "") == clean
             ):
                 return text
@@ -286,6 +286,49 @@ def light_text(z):
     return " ".join(t for _, _, t in words if any(c.isalnum() for c in t))
 
 
+def _wrapped_lines(z):
+    """Require distinct baselines with comparable glyph heights."""
+    import numpy as np
+
+    if z.shape[0] < 15:
+        return []
+    ink = z < min(185, float(np.median(z)) - 45)
+    bands = _runs(ink.sum(1) >= 2)
+    if not 2 <= len(bands) <= 6:
+        return []
+    heights = [b - a + 1 for a, b in bands]
+    if min(heights) < 6 or max(heights) > 2 * min(heights):
+        return []
+    lines = []
+    for a, b in bands:
+        xs = np.flatnonzero(ink[a : b + 1].any(0))
+        if xs[-1] - xs[0] < b - a:
+            return []
+        lines.append(z[a : b + 1, xs[0] : xs[-1] + 1])
+    return lines
+
+
+def _wrapped_choice(original, reads):
+    if not reads or any(not t or score < 0.86 for t, score in reads):
+        return original
+    text = " ".join(t.strip() for t, _ in reads)
+    text = re.sub(r"(?<=[a-zA-Z]-) (?=[a-z])", "", text)
+
+    # Only extend a transcription when its existing words survive.
+    def key(s):
+        return "".join(s.casefold().split())
+
+    if key(original) == key(text):
+        return text if "- " in original else original
+    if re.search(r"\d", text + original):
+        return original
+    if len(text) < 8 or min(p for _, p in reads) < 0.93:
+        return original
+    if key(original) in key(text) or key(original).replace("—", "") == key(text):
+        return text
+    return original
+
+
 def enrich(table, crop, folder):
     import numpy as np
 
@@ -294,9 +337,10 @@ def enrich(table, crop, folder):
     from collections import Counter
 
     decimals = Counter(
-        c["column"] for c in table["cells"] if re.fullmatch(r"[+-]?\d+\.\d+", c["text"])
+        c["column"] for c in table["cells"] if re.fullmatch(r"[+-]?\d*\.\d+", c["text"])
     )
     pending = []
+    line_budget = 64
     budget = 10
     for cell in table["cells"]:
         x, y, r, b = map(round, cell["bbox"])
@@ -333,8 +377,19 @@ def enrich(table, crop, folder):
                 or (alt.isalpha() and len(alt) >= len(choice))
             ):
                 choice = alt
-        pending.append((cell, choice, opts, alt))
-    for cell, text, opts, alt in pending:
+        reads = []
+        if line_budget and not alt and not cell.get("split_from_baselines"):
+            lines = _wrapped_lines(z)
+            if lines and len(lines) <= line_budget:
+                line_budget -= len(lines)
+                reads = [_read(line, model, dictionary, 3) for line in lines]
+                updated = _wrapped_choice(choice, reads)
+                if updated != choice:
+                    choice = updated
+                else:
+                    reads = []
+        pending.append((cell, choice, opts, alt, reads))
+    for cell, text, opts, alt, reads in pending:
         cell["ocr"] = {
             "original": cell["text"],
             "alternatives": opts,
@@ -344,6 +399,8 @@ def enrich(table, crop, folder):
             if text in [t for t, _ in opts]
             else "normalized",
         }
+        if reads:
+            cell["ocr"].update(selection="lines", lines=reads)
         if alt:
             cell["ocr"]["inverted_tesseract"] = alt
             if text == alt:

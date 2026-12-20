@@ -535,12 +535,22 @@ def _run_tesseract_tsv(
     languages: str,
     timeout_seconds: int,
     single_thread: bool = False,
+    page_segmentation: int = 6,
 ) -> dict[str, Any]:
     env = dict(os.environ)
     if single_thread:
         env["OMP_THREAD_LIMIT"] = "1"
     completed = subprocess.run(
-        [tesseract_cmd, str(image_path), "stdout", "-l", languages, "--psm", "6", "tsv"],
+        [
+            tesseract_cmd,
+            str(image_path),
+            "stdout",
+            "-l",
+            languages,
+            "--psm",
+            str(page_segmentation),
+            "tsv",
+        ],
         check=False,
         capture_output=True,
         text=True,
@@ -628,6 +638,54 @@ def _choose_effective_languages(requested_langs: str, probe_stats: dict[str, Any
     return requested_langs
 
 
+def _scan_render_settings(page):
+    """Avoid magnifying a full-page raster just because its PDF media box is large."""
+    longest = max(page.rect.width, page.rect.height)
+    scale = 200 / 72
+    if longest * scale <= 3200:
+        return scale, 6
+    images = page.get_image_info()
+    if len(images) == 1:
+        image = images[0]
+        x, y, r, b = image["bbox"]
+        if (r - x) * (b - y) >= 0.90 * page.rect.get_area() and not page.get_text(
+            "words"
+        ):
+            pixels = max(image["width"], image["height"])
+            # Large scans often contain multiple independent text regions.
+            return min(3200, max(1800, pixels)) / longest, 3
+    return scale, 6
+
+
+def _read_scan(path, mode, command, languages, timeout):
+    """Keep one time budget per page, including the optional single-block retry."""
+    start = monotonic()
+    stats = _run_tesseract_tsv(
+        path,
+        tesseract_cmd=command,
+        languages=languages,
+        timeout_seconds=timeout,
+        page_segmentation=mode,
+    )
+    if mode != 3 or (stats["word_count"] >= 30 and stats["mean_confidence"] >= 0.60):
+        return stats, mode
+    remaining = int(timeout - (monotonic() - start))
+    if remaining < 1:
+        return stats, mode
+    try:
+        retry = _run_tesseract_tsv(
+            path, tesseract_cmd=command, languages=languages, timeout_seconds=remaining
+        )
+    except (OSError, RuntimeError, subprocess.SubprocessError):
+        return stats, mode
+    if retry["text"] and (
+        not stats["text"]
+        or retry["orientation_score"] > stats["orientation_score"] * 1.15
+    ):
+        return retry, 6
+    return stats, mode
+
+
 def run_tesseract_ocr(
     *,
     input_path: Path,
@@ -666,28 +724,34 @@ def run_tesseract_ocr(
 
             from parsing_agent.pdf_context import _FITZ_LOCK
 
+            modes: list[int] = []
             page_texts: list[str] = []
             all_words: list[dict[str, Any]] = []
             all_confs: list[float] = []
             total_blocks = 0
             with TemporaryDirectory(prefix="parsing_agent_pdf_ocr_") as tmp_dir:
                 tmp = Path(tmp_dir)
-                rendered_pages: list[tuple[int, Path]] = []
+                rendered_pages: list[tuple[int, Path, int]] = []
                 with _FITZ_LOCK:
                     with fitz.open(str(input_path)) as doc:
                         max_pages = min(doc.page_count, 40)
-                        mat = fitz.Matrix(200.0 / 72.0, 200.0 / 72.0)
                         for idx in range(max_pages):
                             img_path = tmp / f"page_{idx + 1}.png"
-                            doc[idx].get_pixmap(matrix=mat, alpha=False).save(str(img_path))
-                            rendered_pages.append((idx + 1, img_path))
-                for p_no, img_path in rendered_pages:
-                    st = _run_tesseract_tsv(
+                            page = doc[idx]
+                            scale, mode = _scan_render_settings(page)
+                            page.get_pixmap(
+                                matrix=fitz.Matrix(scale, scale), alpha=False
+                            ).save(str(img_path))
+                            rendered_pages.append((idx + 1, img_path, mode))
+                for p_no, img_path, mode in rendered_pages:
+                    st, selected = _read_scan(
                         img_path,
-                        tesseract_cmd=tesseract_cmd,
-                        languages=resolved_langs,
-                        timeout_seconds=config.ocr_timeout_seconds,
+                        mode,
+                        tesseract_cmd,
+                        resolved_langs,
+                        config.ocr_timeout_seconds,
                     )
+                    modes.append(selected)
                     if st["text"]:
                         page_texts.append(f"<!-- page {p_no} -->\n\n{st['text']}")
                     total_blocks += st["block_count"]
@@ -702,6 +766,7 @@ def run_tesseract_ocr(
             )
             stats_summary: dict[str, Any] = {
                 "ocr_page_count": len(rendered_pages),
+                "ocr_segmentation_modes": modes,
                 "ocr_block_count": total_blocks,
                 "ocr_word_count": word_count,
                 "ocr_mean_confidence": mean_conf,

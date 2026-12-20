@@ -45,6 +45,7 @@ from parsing_agent.format_parsers import (
 from parsing_agent.contact_structure import restore_links
 from parsing_agent.interfaces import ParserAdapter
 from parsing_agent.models import DocumentSource, ParseCandidate
+from parsing_agent.page_layout import gutters, margin_notes, order_bands
 from parsing_agent.pdf_context import _FITZ_LOCK, cached_pdf_context, get_pdf_context
 from parsing_agent.textutil import (
     clean_table_cell as _clean_cell,
@@ -1583,6 +1584,7 @@ class FastPdfParserAdapter(ParserAdapter):
         borderless_table_count = 0
         stitched_table_count = 0
         multicolumn_pages: list[int] = []
+        separated_notes = []
         heavy_pages: list[int] = list(ctx.heavy_page_numbers)
         prev_heading_level = 0
 
@@ -1736,6 +1738,9 @@ class FastPdfParserAdapter(ParserAdapter):
 
             # 3. Cached text blocks: filter tables & running footers, merge same-line fragments
             cached_blocks = ctx.page_blocks[page_index - 1] if page_index - 1 < len(ctx.page_blocks) else ()
+
+            all_lines = [line for block in cached_blocks for line in block.lines]
+            notes = margin_notes(all_lines, profile.height, body_font_size)
             page_non_table_lines: list[object] = []
             for block in cached_blocks:
                 rect = fitz.Rect(block.bbox)
@@ -1756,6 +1761,15 @@ class FastPdfParserAdapter(ParserAdapter):
                         drop_line, _, _ = _should_drop_text_block_for_table_overlap(line_rect, table_rects)
                         if drop_line:
                             continue
+                    if id(line) in notes:
+                        separated_notes.append(
+                            {
+                                "page": page_index,
+                                "bbox": list(line.bbox),
+                                "text": line.text,
+                            }
+                        )
+                        continue
                     if _is_page_margin_footer(
                         line.text,
                         line_rect.y0,
@@ -1767,6 +1781,9 @@ class FastPdfParserAdapter(ParserAdapter):
                         continue
                     page_non_table_lines.append(line)
 
+            cuts = gutters(page_non_table_lines, profile.width)
+            if cuts and not profile.is_multicolumn:
+                multicolumn_pages.append(page_index)
             merged_lines = _merge_same_line_fragments(page_non_table_lines)
             for line_bbox, line_text, max_size, is_bold in merged_lines:
                 line_rect = fitz.Rect(line_bbox)
@@ -1832,10 +1849,14 @@ class FastPdfParserAdapter(ParserAdapter):
                     if not any(e[4] == "text" and unit.text in e[5] for e in elements):
                         x, y, x1, y1 = unit.bbox
                         elements.append((y, x, y1, x1, "text", unit.text))
-            ordered = _order_page_elements(
-                elements,
-                page_width=profile.width,
-                is_multicolumn=profile.is_multicolumn,
+            ordered = (
+                order_bands(elements, cuts)
+                if cuts
+                else _order_page_elements(
+                    elements,
+                    page_width=profile.width,
+                    is_multicolumn=profile.is_multicolumn,
+                )
             )
             ordered = _merge_consecutive_prose_elements(
                 ordered,
@@ -1993,6 +2014,7 @@ class FastPdfParserAdapter(ParserAdapter):
                     "stitched_table_count": stitched_table_count,
                     "borderless_tables_already_applied": True,
                     "multicolumn_pages": multicolumn_pages,
+                    "margin_notes": separated_notes,
                     "heavy_pages": sorted(set(heavy_pages)),
                     "layout_engine": "pymupdf-fast",
                     "table_regions": table_regions,

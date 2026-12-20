@@ -339,3 +339,57 @@ def test_vlm_illegible_span_still_routes_to_human_review(tmp_path: Path, monkeyp
     assert hitl["decision"] == "human_review"
     assert hitl["review_priority"] == "high"
     assert "low_ocr_confidence" in hitl["review_reasons"]
+
+
+def test_oversized_scanned_pdf(tmp_path, monkeypatch):
+    from parsing_agent import ocr
+
+    source = tmp_path / "oversized.pdf"
+    with fitz.open() as pdf:
+        page = pdf.new_page(width=1200, height=1800)
+        pix = fitz.Pixmap(fitz.csGRAY, fitz.IRect(0, 0, 40, 60), False)
+        pix.clear_with(255)
+        page.insert_image(page.rect, pixmap=pix)
+        scale, mode = ocr._scan_render_settings(page)
+        assert scale == 1 and mode == 3
+        pdf.save(source)
+        page.insert_text((50, 100), "A searchable caption")
+        assert ocr._scan_render_settings(page) == (200 / 72, 6)
+        assert ocr._scan_render_settings(pdf.new_page()) == (200 / 72, 6)
+    attempts = []
+
+    def fake(path, *, page_segmentation=6, timeout_seconds, **kwargs):
+        attempts.append((page_segmentation, timeout_seconds))
+        assert fitz.Pixmap(str(path)).height == 1800
+        if page_segmentation == 3:
+            return ocr.parse_tesseract_tsv("")
+        return ocr.parse_tesseract_tsv(
+            "level\tblock_num\tpar_num\tline_num\tconf\ttext\n5\t1\t1\t1\t96\tExample"
+        )
+
+    monkeypatch.setattr(ocr.shutil, "which", lambda _: "tesseract")
+    monkeypatch.setattr(ocr, "_resolve_tesseract_languages", lambda *_: "eng")
+    monkeypatch.setattr(ocr, "_run_tesseract_tsv", fake)
+    result = ocr.run_tesseract_ocr(
+        input_path=source,
+        output_dir=tmp_path / "out",
+        config=WorkflowConfig(ocr_fail_open=False, ocr_timeout_seconds=30),
+    )
+    assert result.applied and "Example" in result.text
+    assert result.metadata["ocr_segmentation_modes"] == [6]
+    assert [n for n, _ in attempts] == [3, 6]
+    assert 0 < attempts[1][1] <= 30
+
+
+def test_scan_retry_keeps_first_result_on_timeout(monkeypatch):
+    from parsing_agent import ocr
+
+    stats = {"text": "Sparse text", "word_count": 2, "mean_confidence": 0.8}
+
+    def run(*args, **kwargs):
+        if kwargs.get("page_segmentation") == 3:
+            return stats
+        raise ocr.subprocess.TimeoutExpired("tesseract", 1)
+
+    monkeypatch.setattr(ocr, "_run_tesseract_tsv", run)
+    assert ocr._read_scan(None, 3, "tesseract", "eng", 15) == (stats, 3)

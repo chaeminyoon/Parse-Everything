@@ -96,3 +96,20 @@ def test_disputed_letter_with_intact_words():
 def test_header_crop_noise():
     assert en.choose("Value", [("]Value", 0.98)] * 2) == "Value"
     assert en.choose("Order Ref", [("Order IRef", 0.98)] * 2) == "Order Ref"
+
+
+def test_wrapped_text_and_numeric_guards():
+    np = pytest.importorskip("numpy")
+    z = np.full((25, 40), 255, dtype=np.uint8)
+    z[:10, 2:30] = 0
+    z[15:, 8:30] = 0
+    assert [a.shape for a in en._wrapped_lines(z)] == [(10, 28), (10, 22)]
+    assert not en._wrapped_lines(z[:10])
+    reads = [("Inspection", 0.97), ("date", 0.98)]
+    assert en._wrapped_choice("date", reads) == "Inspection date"
+    assert en._wrapped_choice("other", reads) == "other"
+    assert en._wrapped_choice("date", [("Inspection", 0.7), reads[1]]) == "date"
+    assert en._wrapped_choice("12", [("12", 0.99), ("34", 0.99)]) == "12"
+    assert en.choose("063", [(".063", 0.98)] * 2, decimal=True) == ".063"
+    assert en.choose("063", [(".063", 0.98)] * 2) == "063"
+    assert en.choose("063", [(".063", 0.98), ("063", 0.98)], decimal=True) == "063"
