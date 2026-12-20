@@ -115,7 +115,11 @@ class WorkflowRunner:
         resolved_input = Path(input_path)
         resolved_output_dir = Path(output_dir)
         effective_run_id = run_id or uuid4().hex
-        if self._config.result_cache_enabled and not self._config.image_table_models:
+        if (
+            self._config.result_cache_enabled
+            and not self._config.image_table_models
+            and not self._config.region_ocr
+        ):
             cached = lookup_cached_result(
                 resolved_input,
                 self._config,
@@ -179,6 +183,10 @@ class WorkflowRunner:
 
         result.best_candidate = synchronize(result.best_candidate)
         result.report["revision"] = result.best_candidate.revision.report()
+        if self._config.region_ocr:
+            result.report["region_routes"] = result.best_candidate.metadata.get(
+                "region_routes", []
+            )
         ir_path: Path | None = None
         ir_dict: dict[str, object] | None = None
         # Local weights and OCR installations can change independently of the source.
@@ -255,7 +263,11 @@ class WorkflowRunner:
             artifacts["document_ir"] = ir_path
         artifacts.update({name: Path(path) for name, path in result.source.ocr_artifacts.items()})
         result.artifacts = {name: str(path) for name, path in artifacts.items()}
-        if self._config.result_cache_enabled and not self._config.image_table_models:
+        if (
+            self._config.result_cache_enabled
+            and not self._config.image_table_models
+            and not self._config.region_ocr
+        ):
             store_cached_result(
                 resolved_input,
                 self._config,

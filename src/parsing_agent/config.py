@@ -281,3 +281,5 @@ class WorkflowConfig:
         default_factory=lambda: float(os.getenv("PARSING_AGENT_PANEL_TOLERANCE", "7"))
     )
     vision_page_retry: bool = False
+    region_ocr: bool = False
+    region_ocr_limit: int = 8

@@ -88,6 +88,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="Enable OCR for image inputs and low-text scanned PDFs.",
     )
     parser.add_argument(
+        "--region-ocr",
+        action="store_true",
+        help="Use local Tesseract for uncovered PDF image regions in fast-pdf.",
+    )
+    parser.add_argument(
         "--no-ocr",
         action="store_true",
         help="Disable OCR even when image inputs are passed.",
@@ -160,6 +165,7 @@ def main(argv: list[str] | None = None) -> int:
         else (args.ocr or base_config.ocr_enabled or has_image_input)
     )
     config = WorkflowConfig(
+        region_ocr=args.region_ocr and not args.no_ocr,
         vision_page_retry=args.vision_page_retry and not args.no_ocr,
         dynamic_routing=not args.fixed_parser and not args.parsers,
         contact_policy=policy,

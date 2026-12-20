@@ -1555,8 +1555,7 @@ class FastPdfParserAdapter(ParserAdapter):
     multi-page table stitching, Korean/LaTeX paragraph reconstruction, borderless table
     recovery, multi-column reading order, and geometry-grounded Document IR emission.
 
-    Reads 100% from the shared single-pass ``PdfDocumentContext`` — zero redundant
-    ``fitz.open()``, ``get_text()``, ``get_drawings()``, or ``find_tables()`` calls.
+    Native extraction uses the shared PDF context. Optional OCR renders selected crops.
     """
 
     name = "fast-pdf"
@@ -1585,6 +1584,7 @@ class FastPdfParserAdapter(ParserAdapter):
         stitched_table_count = 0
         multicolumn_pages: list[int] = []
         separated_notes = []
+        region_trace = []
         heavy_pages: list[int] = list(ctx.heavy_page_numbers)
         prev_heading_level = 0
 
@@ -1839,6 +1839,20 @@ class FastPdfParserAdapter(ParserAdapter):
                         )
                     )
 
+            if config.region_ocr and profile.image_boxes:
+                from parsing_agent.region_routing import route_images
+
+                elements.extend(
+                    route_images(
+                        source.path,
+                        profile,
+                        all_lines,
+                        table_rects,
+                        config,
+                        region_trace,
+                    )
+                )
+
             for element in list(elements):
                 if element[4] != "table":
                     continue
@@ -2015,6 +2029,7 @@ class FastPdfParserAdapter(ParserAdapter):
                     "borderless_tables_already_applied": True,
                     "multicolumn_pages": multicolumn_pages,
                     "margin_notes": separated_notes,
+                    "region_routes": region_trace,
                     "heavy_pages": sorted(set(heavy_pages)),
                     "layout_engine": "pymupdf-fast",
                     "table_regions": table_regions,

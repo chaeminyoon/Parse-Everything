@@ -231,6 +231,7 @@ class PdfPageProfile:
     is_multicolumn: bool
     complexity: str  # "fast" | "heavy"
     heavy_reasons: tuple[str, ...] = ()
+    image_boxes: tuple[tuple[float, float, float, float], ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -444,6 +445,7 @@ def _analyze_page_chunk(
 
             page_img_area = 0.0
             page_img_blocks = 0
+            image_boxes = []
             text_lines_flat: list[str] = []
             cached_blocks: list[CachedPageBlock] = []
             label_candidates: list[tuple[tuple[float, float, float, float], str, str]] = []
@@ -460,6 +462,7 @@ def _analyze_page_chunk(
                 if btype == 1:
                     page_img_area += max(0.0, bx1 - bx0) * max(0.0, by1 - by0)
                     page_img_blocks += 1
+                    image_boxes.append((bx0, by0, bx1, by1))
                     continue
                 if btype != 0:
                     continue
@@ -659,6 +662,7 @@ def _analyze_page_chunk(
                 text_length=len(page_text),
                 image_area_ratio=round(img_ratio, 4),
                 image_block_count=page_img_blocks,
+                image_boxes=tuple(image_boxes),
                 has_ruled_drawings=has_ruled,
                 is_multicolumn=is_multicolumn,
                 complexity="heavy" if heavy_reasons else "fast",

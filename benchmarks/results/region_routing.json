@@ -1,0 +1,75 @@
+{
+  "revision": "54a96a6fb6a2bd3b297e59869491db4d3625b711",
+  "input_sha256": "6167b05529bbebb98a94dc4c59bfb3029afa6653f93f52505c109ffbba62abb5",
+  "pages": 1000,
+  "checks": {
+    "cell_text": 853,
+    "absent": 515,
+    "present": 290,
+    "order": 448
+  },
+  "native": {
+    "nonempty": 890,
+    "errors": {},
+    "passed": {
+      "cell_text": 683,
+      "absent": 216,
+      "present": 15,
+      "order": 126
+    },
+    "failures": {
+      "absent": {
+        "excluded_text_present": 244,
+        "empty_output": 55
+      },
+      "present": {
+        "empty_output": 263,
+        "missing_phrase": 12
+      },
+      "order": {
+        "empty_output": 148,
+        "one_phrase": 88,
+        "neither_phrase": 84,
+        "both_present_wrong_order": 2
+      },
+      "cell_text": {
+        "missing_cell_text": 118,
+        "empty_output": 52
+      }
+    }
+  },
+  "images": {
+    "pages": 25,
+    "detected": 25,
+    "warnings": 1,
+    "checks": 145,
+    "cell": 101,
+    "linked": 82,
+    "failed_target_missing": 44,
+    "failed_related_text_missing": 15,
+    "failed_relation_or_occurrence": 4
+  },
+  "mixed_before": {
+    "pages": 25,
+    "detected": 21,
+    "warnings": 1,
+    "checks": 145,
+    "cell": 78,
+    "linked": 64,
+    "failed_no_table": 25,
+    "failed_target_missing": 42,
+    "failed_related_text_missing": 10,
+    "failed_relation_or_occurrence": 4
+  },
+  "mixed_after": {
+    "pages": 25,
+    "detected": 25,
+    "warnings": 2,
+    "checks": 145,
+    "cell": 102,
+    "linked": 79,
+    "failed_target_missing": 43,
+    "failed_related_text_missing": 19,
+    "failed_relation_or_occurrence": 4
+  }
+}

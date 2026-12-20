@@ -307,6 +307,8 @@ After reviewing errors, we reran both groups. Relationship matches rose to 131/1
 
 [PDF and image evaluation](benchmarks/results/generalization.md) · Reading-order checks rose from 99 to 126 of 448 on the existing sample. On 25 additional image-table pages, relationship matches rose from 81 to 82 of 145.
 
+[Region routing and error analysis](benchmarks/results/region_routing.md) · On the same 25 images wrapped in PDFs with searchable captions, relationship matches increased from 64 to 79 of 145. Use `--region-ocr` for local OCR of uncovered images in fast-pdf.
+
 ### Reproducible checks
 
 The six generated reference PDFs measure text and heading recovery. Four contain reference tables for TEDS. Results on these fixtures do not estimate field accuracy.
