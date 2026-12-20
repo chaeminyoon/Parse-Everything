@@ -233,6 +233,7 @@ class PdfPageProfile:
     complexity: str  # "fast" | "heavy"
     heavy_reasons: tuple[str, ...] = ()
     image_boxes: tuple[tuple[float, float, float, float], ...] = ()
+    outline_text: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -665,6 +666,12 @@ def _analyze_page_chunk(
                 image_area_ratio=round(img_ratio, 4),
                 image_block_count=page_img_blocks,
                 image_boxes=tuple(image_boxes),
+                # Repeated small, filled curved paths can be outlined glyphs.
+                outline_text=not page_text and not image_boxes and sum(
+                    1 for d in drawings if d.get("fill") is not None and d.get("rect")
+                    and 2 <= d["rect"].width <= 36 and 4 <= d["rect"].height <= 40
+                    and any(item[0] == "c" for item in d.get("items", ()) if item)
+                ) >= 24,
                 has_ruled_drawings=has_ruled,
                 is_multicolumn=is_multicolumn,
                 complexity="heavy" if heavy_reasons else "fast",

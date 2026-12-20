@@ -23,6 +23,7 @@ except ImportError:  # pragma: no cover - optional dependency guard
     opendataloader_pdf = None
 
 from parsing_agent.table_relations import physical_cells, project
+from parsing_agent.pdf_ocr import corrected_blocks, corrected_table
 from parsing_agent.period_columns import (
     matching_grid,
     period_header,
@@ -1611,8 +1612,13 @@ class FastPdfParserAdapter(ParserAdapter):
 
             from parsing_agent.panel_layout import recover_panel, split_unit
 
-            page_blocks = ctx.page_blocks[page_index - 1]
-            if not ctx.get_page_ruled_tables(page_index):
+            ocr_regions = source.ocr_regions.get(page_index, [])
+            page_blocks = corrected_blocks(ctx.page_blocks[page_index - 1], ocr_regions)
+            for region in ocr_regions:
+                if region["reason"] in {"sparse_image", "uncovered_image", "outlines"}:
+                    x, y, right, bottom = region["bbox"]
+                    elements.append((y, x, bottom, right, "text", region["text"]))
+            if not elements and not ctx.get_page_ruled_tables(page_index):
                 panel = recover_panel(
                     page_blocks, page_index, config.panel_row_tolerance
                 )
@@ -1628,7 +1634,8 @@ class FastPdfParserAdapter(ParserAdapter):
                     )
                     continue
             # 1. Ruled tables from single-pass PdfDocumentContext
-            for cached_tbl in ctx.get_page_ruled_tables(page_index):
+            for raw_table in ctx.get_page_ruled_tables(page_index):
+                cached_tbl = corrected_table(raw_table, ocr_regions)
                 rect = fitz.Rect(cached_tbl.bbox)
                 page_table_index += 1
                 global_table_index += 1
@@ -1664,7 +1671,7 @@ class FastPdfParserAdapter(ParserAdapter):
                     "bbox": [float(rect.x0), float(rect.y0), float(rect.x1), float(rect.y1)],
                     "rows": normalized_rows,
                     "raw_rows": cached_tbl.rows,
-                    "source_cells": physical_cells(cached_tbl),
+                    "source_cells": physical_cells(raw_table),
                     "cells": cached_tbl.cells,
                     "raw_row_count": cached_tbl.row_count,
                     "col_count": col_cnt,
@@ -1743,7 +1750,7 @@ class FastPdfParserAdapter(ParserAdapter):
                 )
 
             # 3. Cached text blocks: filter tables & running footers, merge same-line fragments
-            cached_blocks = ctx.page_blocks[page_index - 1] if page_index - 1 < len(ctx.page_blocks) else ()
+            cached_blocks = page_blocks
 
             all_lines = [line for block in cached_blocks for line in block.lines]
             notes = margin_notes(all_lines, profile.height, body_font_size)
@@ -1868,7 +1875,7 @@ class FastPdfParserAdapter(ParserAdapter):
                         source.path,
                         profile,
                         all_lines,
-                        table_rects,
+                        table_rects + [fitz.Rect(r["bbox"]) for r in ocr_regions],
                         config,
                         region_trace,
                     )

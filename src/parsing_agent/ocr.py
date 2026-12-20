@@ -153,6 +153,11 @@ def should_run_ocr(
         return True
     if not is_pdf(media_type, path):
         return False
+    from parsing_agent.pdf_ocr import plan
+
+    targets = plan(path, config)
+    if targets is not None:
+        return bool(targets)
     return len((extracted_text or "").strip()) < config.ocr_min_text_characters
 
 

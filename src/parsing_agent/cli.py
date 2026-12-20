@@ -85,7 +85,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--ocr",
         action="store_true",
-        help="Enable OCR for image inputs and low-text scanned PDFs.",
+        help="Enable OCR for images and selected PDF pages, regions and image-backed empty cells.",
     )
     parser.add_argument(
         "--region-vision",
