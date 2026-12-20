@@ -255,6 +255,12 @@ class WorkflowConfig:
     image_table_ocr_lang: str | None = field(
         default_factory=lambda: os.getenv("PARSING_AGENT_IMAGE_TABLE_OCR_LANG") or None
     )
+    image_table_inline_recovery: bool = field(
+        default_factory=lambda: _env_flag("PARSING_AGENT_IMAGE_TABLE_INLINE_RECOVERY", True)
+    )
+    domain_table_plugins_enabled: bool = field(
+        default_factory=lambda: _env_flag("PARSING_AGENT_DOMAIN_TABLE_PLUGINS_ENABLED", True)
+    )
     emit_document_ir: bool = field(
         default_factory=lambda: _env_flag("PARSING_AGENT_EMIT_DOCUMENT_IR", True)
     )

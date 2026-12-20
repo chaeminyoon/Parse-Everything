@@ -45,14 +45,35 @@ def download(root):
         )
 
 
+def _preferred_torch_device() -> str:
+    import os
+    import torch
+
+    override = os.getenv("PARSING_AGENT_TORCH_DEVICE")
+    if override:
+        return override.strip()
+    if torch.cuda.is_available():
+        return "cuda"
+    mps = getattr(torch.backends, "mps", None)
+    if mps is not None and mps.is_available():
+        return "mps"
+    return "cpu"
+
+
 @lru_cache(maxsize=2)
 def _load(path):
     from transformers import DetrImageProcessor, TableTransformerForObjectDetection
 
+    device = _preferred_torch_device()
     network = TableTransformerForObjectDetection.from_pretrained(
         path, local_files_only=True, use_safetensors=True, use_pretrained_backbone=False
     ).eval()
-    return network, DetrImageProcessor.from_pretrained(path, local_files_only=True)
+    if device != "cpu":
+        try:
+            network = network.to(device)
+        except Exception:
+            device = "cpu"
+    return network, DetrImageProcessor.from_pretrained(path, local_files_only=True), device
 
 
 def _predict(image, root, stage):
@@ -61,10 +82,17 @@ def _predict(image, root, stage):
     side = 800 if stage == "detector" else 1000
     size = tuple(max(1, round(v * side / max(image.size))) for v in image.size)
     with _LOCK, torch.inference_mode():
-        model, processor = _load(str(Path(root, stage).resolve()))
+        loaded = _load(str(Path(root, stage).resolve()))
+        if len(loaded) == 3:
+            model, processor, device = loaded
+        else:
+            model, processor = loaded
+            device = "cpu"
         batch = processor(
             images=image.resize(size), do_resize=False, return_tensors="pt"
         )
+        if device != "cpu":
+            batch = {k: v.to(device) if hasattr(v, "to") else v for k, v in batch.items()}
         output = model(**batch)
         result = processor.post_process_object_detection(
             output, threshold=0.5, target_sizes=[(image.height, image.width)]
@@ -198,7 +226,10 @@ def _components(mask, xs, ys, items):
 
 
 def refine(image, items):
-    import numpy as np
+    try:
+        import numpy as np
+    except ImportError:
+        return list(items), {"rows": False, "columns": False}
 
     mask = np.asarray(image.convert("L")) < 180
     xs = _rules(mask, 0, _tracks(items, "table column", 0))
@@ -414,7 +445,7 @@ def _regions(image, root, cropped):
     return sorted(result, key=lambda t: (t[2][1], t[2][0]))
 
 
-def analyze(path, root, *, max_pages=5, max_tables=10, cropped=False, ocr_lang=None):
+def analyze(path, root, *, max_pages=5, max_tables=10, cropped=False, ocr_lang=None, pages=None):
     """Detect in rendered pixels, then assign PDF words or optional local OCR tokens."""
     import fitz
     from PIL import Image
@@ -424,10 +455,14 @@ def analyze(path, root, *, max_pages=5, max_tables=10, cropped=False, ocr_lang=N
     report = {"models": MODELS, "tables": [], "warnings": [], "review_required": True}
     with fitz.open(path) as doc:
         report["page_count"] = len(doc)
-        if len(doc) > max_pages:
-            report["warnings"].append("page_limit")
+        if pages is not None:
+            target_indices = [p - 1 for p in pages if 1 <= p <= len(doc)][:max_pages]
+        else:
+            if len(doc) > max_pages:
+                report["warnings"].append("page_limit")
+            target_indices = list(range(min(max_pages, len(doc))))
         attempted = 0
-        for index in range(min(max_pages, len(doc))):
+        for index in target_indices:
             page = doc[index]
             rect = page.rect
             scale = min(3, 2200 / max(rect.width, rect.height))

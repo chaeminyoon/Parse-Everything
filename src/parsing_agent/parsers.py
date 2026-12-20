@@ -555,6 +555,9 @@ def _rect_vertical_overlap_ratio(rect: fitz.Rect, other: fitz.Rect) -> float:
     intersection = rect & other
     if intersection.is_empty or rect.is_empty:
         return 0.0
+    horiz_overlap = max(intersection.x1 - intersection.x0, 0.0) / max(rect.x1 - rect.x0, 1.0)
+    if horiz_overlap < 0.50:
+        return 0.0
     return max(intersection.y1 - intersection.y0, 0.0) / max(rect.y1 - rect.y0, 1.0)
 
 
@@ -1067,6 +1070,8 @@ class OpenDataLoaderPdfParserAdapter(ParserAdapter):
         self._converter = converter
 
     def parse(self, source: DocumentSource, config: WorkflowConfig) -> list[ParseCandidate]:
+        from parsing_agent.table_ir import build_2d_table_structure
+
         if not _is_pdf_source(source):
             return []
         converter = self._converter or self._resolve_converter()
@@ -1169,8 +1174,39 @@ def _flatten_merged_table_rows(
     ]
     spans = _cell_span_map(cells, row_count, col_count)
 
+    # Detect whether top-left (0, 0) is a pure multi-column corner stub block
+    # (e.g. "구분" spanning 3 row-category columns with no distinct sub-headers and no numeric values).
+    pure_corner_stub_width = 0
+    top_left_span = spans.get((0, 0)) if spans else None
+    if top_left_span and top_left_span[1] > 1:
+        tl_rspan, tl_cspan = top_left_span
+        tl_anchor = grid[0][0]
+        if not tl_anchor:
+            for rr in range(min(tl_rspan, len(grid))):
+                for cc in range(min(tl_cspan, col_count)):
+                    if grid[rr][cc]:
+                        tl_anchor = grid[rr][cc]
+                        break
+                if tl_anchor:
+                    break
+        body_start = max(1, min(tl_rspan, len(grid) - 1))
+        has_distinct_subheaders = any(
+            grid[rr][cc] and grid[rr][cc] != tl_anchor
+            for rr in range(1, min(max(tl_rspan, 2), len(grid) - 1))
+            for cc in range(min(tl_cspan, col_count))
+        )
+        has_numeric_in_spanned_cols = any(
+            bool(_FAST_NUMERIC_CELL_RE.match(grid[rr][cc]))
+            for rr in range(body_start, len(grid))
+            for cc in range(1, min(tl_cspan, col_count))
+            if grid[rr][cc]
+        )
+        if tl_anchor and not has_distinct_subheaders and not has_numeric_in_spanned_cols:
+            pure_corner_stub_width = tl_cspan
+
     # 1. Propagate merged-cell anchor values conservatively (never duplicate huge prose blocks):
-    #    - Row 0 parent headers: propagate horizontally when short (<= 80 chars, cspan <= 6)
+    #    - Row 0 parent headers: propagate horizontally when short (<= 80 chars, cspan <= 6),
+    #      EXCEPT pure corner stub blocks over non-numeric category columns (avoids "| 구분 | 구분 | 구분 |")
     #    - Body cells: propagate ONLY vertical rowspan of short category labels (<= 60 chars, rspan <= 10)
     if spans:
         for (r0, c0), span in spans.items():
@@ -1190,7 +1226,13 @@ def _flatten_merged_table_rows(
                 continue
             # Ensure anchor cell itself holds the value
             grid[r0][c0] = anchor_val
-            if r0 == 0 and cspan > 1 and cspan <= 6 and len(anchor_val) <= 80:
+            if r0 == 0 and c0 == 0 and pure_corner_stub_width == cspan:
+                # Clear non-anchor cells inside the 2D corner stub block
+                for rr in range(r0, min(r0 + rspan, len(grid))):
+                    for cc in range(c0, min(c0 + cspan, col_count)):
+                        if (rr, cc) != (0, 0):
+                            grid[rr][cc] = ""
+            elif r0 == 0 and cspan > 1 and cspan <= 6 and len(anchor_val) <= 80:
                 for rr in range(r0, min(r0 + rspan, len(grid))):
                     for cc in range(c0, min(c0 + cspan, col_count)):
                         if not grid[rr][cc]:
@@ -1234,11 +1276,14 @@ def _flatten_merged_table_rows(
                 ):
                     parent[c] = parent[c - 1]
         for c, width in groups:
+            if level == 0 and c == 0 and pure_corner_stub_width == width:
+                continue
             if len(parent[c]) <= 80:
                 for k in range(c + 1, c + width):
                     parent[k] = parent[k] or parent[c]
         if not groups:
-            for c in range(1, col_count):
+            start_col = max(1, pure_corner_stub_width) if level == 0 else 1
+            for c in range(start_col, col_count):
                 if not parent[c] and len(parent[c - 1]) <= 80:
                     parent[c] = parent[c - 1]
         depth += 1
@@ -1561,6 +1606,8 @@ class FastPdfParserAdapter(ParserAdapter):
     name = "fast-pdf"
 
     def parse(self, source: DocumentSource, config: WorkflowConfig) -> list[ParseCandidate]:
+        from parsing_agent.table_ir import build_2d_table_structure
+
         if not _is_pdf_source(source):
             return []
 
@@ -1646,15 +1693,24 @@ class FastPdfParserAdapter(ParserAdapter):
                     normalized_rows, links = resolve_periods(
                         cached_tbl, normalized_rows
                     )
+                structure_2d = build_2d_table_structure(
+                    cached_tbl.rows,
+                    cached_tbl.cells,
+                    cached_tbl.row_count,
+                    cached_tbl.col_count,
+                    provenance="vector_ruled",
+                )
                 col_cnt = max((len(r) for r in normalized_rows), default=cached_tbl.col_count)
                 table_rects.append(rect)
                 table_rows_for_dedupe.append(normalized_rows)
+                tbbox_list = [float(rect.x0), float(rect.y0), float(rect.x1), float(rect.y1)]
                 table_payload: dict[str, object] = {
                     "kind": "table",
                     "table_id": f"p{page_index}-t{page_table_index}",
                     "page": page_index,
                     "pages": [page_index],
-                    "bbox": [float(rect.x0), float(rect.y0), float(rect.x1), float(rect.y1)],
+                    "bbox": tbbox_list,
+                    "page_bboxes": {page_index: tbbox_list},
                     "rows": normalized_rows,
                     "raw_rows": cached_tbl.rows,
                     "cells": cached_tbl.cells,
@@ -1663,6 +1719,10 @@ class FastPdfParserAdapter(ParserAdapter):
                     "has_spanning_cells": cached_tbl.has_spanning_cells,
                     "label": cached_tbl.label_text,
                     "extraction_mode": "merged_flattened" if cached_tbl.has_spanning_cells else "structured",
+                    "cells_2d": structure_2d["cells_2d"],
+                    "column_paths": structure_2d["column_paths"],
+                    "row_paths": structure_2d["row_paths"],
+                    "provenance": "vector_ruled",
                 }
                 elements.append((rect.y0, rect.x0, rect.y1, rect.x1, "table", table_payload))
                 region: dict[str, object] = {
@@ -1702,17 +1762,28 @@ class FastPdfParserAdapter(ParserAdapter):
                 col_cnt = max((len(r) for r in bt.rows), default=0)
                 table_rects.append(bt_rect)
                 table_rows_for_dedupe.append(bt.rows)
+                bt_prov = "monthly" if bt.monthly else "borderless"
+                bt_struct = build_2d_table_structure(
+                    bt.rows,
+                    [],
+                    len(bt.rows),
+                    col_cnt,
+                    provenance=bt_prov,
+                    explicit_header_rows={0},
+                )
+                bt_bbox = [
+                    float(bt_rect.x0),
+                    float(bt_rect.y0),
+                    float(bt_rect.x1),
+                    float(bt_rect.y1),
+                ]
                 bt_payload: dict[str, object] = {
                     "kind": "table",
                     "table_id": f"p{page_index}-t{page_table_index}",
                     "page": page_index,
                     "pages": [page_index],
-                    "bbox": [
-                        float(bt_rect.x0),
-                        float(bt_rect.y0),
-                        float(bt_rect.x1),
-                        float(bt_rect.y1),
-                    ],
+                    "bbox": bt_bbox,
+                    "page_bboxes": {page_index: bt_bbox},
                     "rows": bt.rows,
                     "raw_rows": bt.rows,
                     "cells": [],
@@ -1720,7 +1791,11 @@ class FastPdfParserAdapter(ParserAdapter):
                     "col_count": col_cnt,
                     "has_spanning_cells": False,
                     "label": None,
-                    "extraction_mode": "monthly" if bt.monthly else "borderless",
+                    "extraction_mode": bt_prov,
+                    "provenance": bt_prov,
+                    "cells_2d": bt_struct["cells_2d"],
+                    "column_paths": bt_struct["column_paths"],
+                    "row_paths": bt_struct["row_paths"],
                 }
                 elements.append((bt_rect.y0, bt_rect.x0, bt_rect.y1, bt_rect.x1, "table", bt_payload))
                 table_regions.append(
@@ -1746,10 +1821,8 @@ class FastPdfParserAdapter(ParserAdapter):
                     config.layout_first_skip_bottom_margin,
                 ):
                     continue
-                if table_rects:
-                    should_drop, _, _ = _should_drop_text_block_for_table_overlap(rect, table_rects)
-                    if should_drop:
-                        continue
+                # Filter strictly at the line/span level (not whole-block level) so captions,
+                # unit annotations, and adjacent column lines grouped into the same PyMuPDF block survive!
                 for line in block.lines:
                     line_rect = fitz.Rect(line.bbox)
                     if table_rects:
@@ -1869,6 +1942,17 @@ class FastPdfParserAdapter(ParserAdapter):
                         rows_to_append = new_rows[1:] if is_repeated_header else new_rows
                         last_table_entry["rows"].extend(rows_to_append)
                         last_table_entry["pages"].append(page_index)
+                        page_bboxes = dict(last_table_entry.get("page_bboxes") or {})
+                        if payload.get("bbox"):
+                            page_bboxes[page_index] = list(payload["bbox"])
+                        last_table_entry["page_bboxes"] = page_bboxes
+                        appended_row_paths = list(payload.get("row_paths") or [])
+                        if not is_repeated_header and payload.get("rows"):
+                            # First row of payload was a data row treated as header in 1-page view
+                            first_r = [str(c).strip() for c in payload["rows"][0] if str(c).strip()]
+                            appended_row_paths = ([first_r[:1]] if first_r else [[]]) + appended_row_paths
+                        if isinstance(last_table_entry.get("row_paths"), list):
+                            last_table_entry["row_paths"].extend(appended_row_paths)
                         stitched_table_count += 1
                         continue
 
@@ -1954,6 +2038,7 @@ class FastPdfParserAdapter(ParserAdapter):
                             "page": entry["page"],
                             "pages": list(entry["pages"]),
                             "bbox": entry["bbox"],
+                            "page_bboxes": entry.get("page_bboxes"),
                             "headers": list(rows[0]) if rows else [],
                             "rows": [list(r) for r in rows[1:]]
                             if len(rows) > 1
@@ -1962,6 +2047,13 @@ class FastPdfParserAdapter(ParserAdapter):
                             "col_count": entry["col_count"],
                             "has_spanning_cells": bool(entry.get("has_spanning_cells")),
                             "label": entry.get("label"),
+                            "cells_2d": entry.get("cells_2d") or [],
+                            "column_paths": entry.get("column_paths") or [
+                                [p.strip() for p in str(h).split(" / ") if p.strip()]
+                                for h in (rows[0] if rows else ())
+                            ],
+                            "row_paths": entry.get("row_paths") or [],
+                            "provenance": entry.get("provenance") or entry.get("extraction_mode"),
                             "text": rendered,
                         }
                     )

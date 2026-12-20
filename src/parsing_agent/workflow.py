@@ -218,6 +218,11 @@ class WorkflowRunner:
                     "warnings": visual["warnings"],
                     "review_required": True,
                 }
+                # Promote verified 2D image/raster tables into best_candidate & DocumentIR
+                # ONLY on genuine image inputs or PDF pages containing raster image blocks
+                # that lack an overlapping vector table (keeps pure digital pages untouched).
+                if self._config.image_table_inline_recovery and visual.get("tables"):
+                    self._promote_verified_image_tables(materialized_source, result, visual)
         if self._config.emit_document_ir:
             doc_ir = build_document_ir(
                 materialized_source,
@@ -947,9 +952,9 @@ class WorkflowRunner:
                     post_loop_normalizations.append("recover_borderless_tables")
             if post_loop_normalizations and normalized_content != candidate.content:
                 metadata = dict(candidate.metadata)
-                metadata.pop("ir_elements", None)
                 candidate = synchronize(
-                    replace(candidate, content=normalized_content, metadata=metadata)
+                    replace(candidate, content=normalized_content, metadata=metadata),
+                    candidate.revision,
                 )
                 metrics = self._evaluator.evaluate(
                     self._materialize_source_text(state["source"]), candidate
@@ -1737,3 +1742,112 @@ class WorkflowRunner:
 
     def _is_usable_candidate(self, candidate: ParseCandidate) -> bool:
         return bool(candidate.content.strip())
+
+    def _promote_verified_image_tables(
+        self,
+        source: DocumentSource,
+        result: WorkflowResult,
+        visual: dict[str, object],
+    ) -> None:
+        """Integrate verified 2D tables from ``image_tables`` into ``best_candidate`` & ``ir_elements``
+        for image inputs or PDF pages containing raster blocks without an overlapping native table.
+        """
+        import fitz
+        from hashlib import sha256
+        from parsing_agent.pdf_context import cached_pdf_context
+        from parsing_agent.table_ir import tatr_table_to_ir_payload
+        from parsing_agent.textutil import rows_to_markdown
+
+        raw_tables = visual.get("tables")
+        if not isinstance(raw_tables, list) or not raw_tables:
+            return
+
+        is_img = is_image_source(source)
+        ctx = cached_pdf_context(source.path) if is_pdf_source(source) and source.path.exists() else None
+        existing_ir = list(result.best_candidate.metadata.get("ir_elements") or [])
+        existing_table_rects_by_page: dict[int, list[fitz.Rect]] = {}
+        for item in existing_ir:
+            if isinstance(item, dict) and item.get("kind") == "table" and isinstance(item.get("bbox"), (list, tuple)) and len(item["bbox"]) == 4:
+                p_no = int(item.get("page") or 1)
+                existing_table_rects_by_page.setdefault(p_no, []).append(fitz.Rect(item["bbox"]))
+        if ctx is not None:
+            for rtbl in ctx.get_ruled_tables(max_pages=None):
+                existing_table_rects_by_page.setdefault(rtbl.page_number, []).append(fitz.Rect(rtbl.bbox))
+
+        promoted_md_by_page: dict[int, list[str]] = {}
+        promoted_ir: list[dict[str, object]] = []
+
+        for reg_idx, t_dict in enumerate(raw_tables, start=1):
+            if not isinstance(t_dict, dict):
+                continue
+            page_no = int(t_dict.get("page") or 1)
+            if not is_img:
+                if ctx is None or not (1 <= page_no <= ctx.page_count):
+                    continue
+                prof = ctx.page_profiles[page_no - 1]
+                if prof.image_block_count < 1 and prof.image_area_ratio < 0.05:
+                    continue
+            ir_payload = tatr_table_to_ir_payload(t_dict, page_number=page_no, region_index=reg_idx)
+            if ir_payload is None:
+                continue
+            all_rows = [ir_payload["headers"], *ir_payload["rows"]] if ir_payload["headers"] else ir_payload["rows"]
+            non_empty = sum(1 for r in all_rows for c in r if str(c).strip())
+            if non_empty < 2:
+                continue
+            tbbox = ir_payload.get("bbox")
+            if not is_img and isinstance(tbbox, list) and len(tbbox) == 4:
+                cand_rect = fitz.Rect(tbbox)
+                if any(
+                    (cand_rect & ex_r).get_area() / max(min(cand_rect.get_area(), ex_r.get_area()), 1.0) >= 0.5
+                    for ex_r in existing_table_rects_by_page.get(page_no, ())
+                ):
+                    continue
+            md_table = rows_to_markdown(all_rows)
+            if not md_table:
+                continue
+            ir_payload["text"] = md_table
+            promoted_md_by_page.setdefault(page_no, []).append(md_table)
+            promoted_ir.append(ir_payload)
+
+        if not promoted_ir:
+            return
+
+        content = result.best_candidate.content
+        if "<!-- page " in content:
+            page_split_re = re.compile(r"(<!--\s*page\s+(\d+)\s*-->)")
+            parts = page_split_re.split(content)
+            rebuilt = [parts[0]]
+            idx = 1
+            while idx + 2 < len(parts):
+                marker, p_str, body = parts[idx], parts[idx + 1], parts[idx + 2]
+                p_num = int(p_str)
+                extra_tables = promoted_md_by_page.get(p_num)
+                if extra_tables:
+                    rebuilt.append(f"{marker}{body.rstrip()}\n\n" + "\n\n".join(extra_tables) + "\n\n")
+                else:
+                    rebuilt.append(f"{marker}{body}")
+                idx += 3
+            new_content = "".join(rebuilt).strip() + ("\n" if content.endswith("\n") else "")
+        else:
+            all_md = [md for p_no in sorted(promoted_md_by_page) for md in promoted_md_by_page[p_no]]
+            new_content = (content.rstrip() + "\n\n" + "\n\n".join(all_md)).strip() + ("\n" if content.endswith("\n") else "")
+
+        updated_ir = [*existing_ir, *promoted_ir]
+        new_meta = {
+            **result.best_candidate.metadata,
+            "ir_elements": updated_ir,
+            "ir_content_sha256": sha256(new_content.encode()).hexdigest(),
+            "promoted_image_tables_count": len(promoted_ir),
+        }
+        result.best_candidate = synchronize(
+            replace(result.best_candidate, content=new_content, metadata=new_meta)
+        )
+        result.best_candidate = replace(
+            result.best_candidate,
+            metadata={
+                **result.best_candidate.metadata,
+                "ir_elements": updated_ir,
+                "ir_content_sha256": result.best_candidate.revision.digest,
+            },
+        )
+        result.report["image_tables"]["promoted_to_mainline"] = len(promoted_ir)

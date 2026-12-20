@@ -343,7 +343,7 @@ def evaluate_verification_and_hitl_decision(
             from parsing_agent.pdf_context import get_pdf_context
 
             ctx = get_pdf_context(source.path)
-            if "not seasonally adjusted" in source_text.lower():
+            if getattr(config, "domain_table_plugins_enabled", True) and "not seasonally adjusted" in source_text.lower():
                 from parsing_agent.monthly_tables import monthly_evidence
 
                 monthly, unresolved = monthly_evidence(ctx)

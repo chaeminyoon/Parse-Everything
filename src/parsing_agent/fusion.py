@@ -144,11 +144,67 @@ def _grid_to_markdown(lines: list[str], start: int, end: int) -> list[str]:
     return lines[start : end + 1]
 
 
+def _parse_alternate_subset(
+    adapter: object,
+    alternate_name: str,
+    source: DocumentSource,
+    config: object,
+    pages: tuple[int, ...] | None,
+) -> str | None:
+    """Run an alternate PDF parser on ONLY the requested subset ``pages`` whenever possible,
+    preserving ``<!-- page N -->`` markers so per-page table matching stays exact and fast.
+    """
+    if not pages:
+        candidates = adapter.parse(source, config)
+        return candidates[0].content if candidates else None
+
+    if alternate_name == "layout-first-pdf":
+        candidates = adapter.parse(source, config, pages=pages)
+        return candidates[0].content if candidates else None
+
+    if alternate_name == "docling-pdf":
+        parts: list[str] = []
+        for p_num in pages:
+            cands = adapter.parse(source, config, page_numbers=[p_num])
+            if cands and cands[0].content.strip():
+                parts.append(f"<!-- page {p_num} -->\n\n{cands[0].content.strip()}")
+        return "\n\n".join(parts) if parts else None
+
+    if alternate_name == "opendataloader-pdf" and source.path.is_file():
+        import fitz
+        from tempfile import TemporaryDirectory
+        from dataclasses import replace
+
+        with fitz.open(source.path) as src_doc:
+            total_pages = src_doc.page_count
+            valid_pages = [p for p in pages if 1 <= p <= total_pages]
+            if not valid_pages or len(valid_pages) >= total_pages:
+                candidates = adapter.parse(source, config)
+                return candidates[0].content if candidates else None
+            parts = []
+            with TemporaryDirectory(prefix="fusion-odl-subset-") as tmp_dir:
+                for p_num in valid_pages:
+                    sub_path = Path(tmp_dir) / f"p_{p_num}.pdf"
+                    sub_doc = fitz.open()
+                    try:
+                        sub_doc.insert_pdf(src_doc, from_page=p_num - 1, to_page=p_num - 1)
+                        sub_doc.save(sub_path)
+                    finally:
+                        sub_doc.close()
+                    sub_source = replace(source, path=sub_path, page_count=1)
+                    cands = adapter.parse(sub_source, config)
+                    if cands and cands[0].content.strip():
+                        parts.append(f"<!-- page {p_num} -->\n\n{cands[0].content.strip()}")
+            return "\n\n".join(parts) if parts else None
+
+    candidates = adapter.parse(source, config)
+    return candidates[0].content if candidates else None
+
+
 def _single_alternate_content(
     source: DocumentSource, alternate_name: str, pages=None
 ) -> str | None:
-    if alternate_name != "layout-first-pdf":
-        pages = None
+    norm_pages = tuple(sorted(set(int(p) for p in pages))) if pages else None
     try:
         stat = source.path.stat()
     except OSError:
@@ -158,7 +214,7 @@ def _single_alternate_content(
         stat.st_size,
         stat.st_mtime_ns,
         alternate_name,
-        pages,
+        norm_pages,
     )
     with _cache_lock:
         if cache_key in _alternate_content_cache:
@@ -173,13 +229,7 @@ def _single_alternate_content(
             langsmith_tracing=False,
         )
         adapter = build_default_parser_registry().get(alternate_name)
-        candidates = (
-            adapter.parse(source, config, pages=pages)
-            if pages
-            else adapter.parse(source, config)
-        )
-        if candidates:
-            content = candidates[0].content
+        content = _parse_alternate_subset(adapter, alternate_name, source, config, norm_pages)
     except Exception:  # noqa: BLE001 - 대체 파서 실패는 융합을 건너뛸 뿐이다
         content = None
     if content:

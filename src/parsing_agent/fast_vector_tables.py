@@ -269,13 +269,360 @@ def _snap_index(value: float, coords: list[float], tol: float = _SNAP_TOL + 1.0)
     return best_i if best_d <= tol else None
 
 
+def _extract_booktabs_tables(
+    page_spans: list[tuple[float, float, float, float, str]],
+    h_segs: list[tuple[float, float, float]],
+    v_segs: list[tuple[float, float, float]],
+    *,
+    excluded_bboxes: list[tuple[float, float, float, float]],
+    page: fitz.Page | None = None,
+) -> list[FastVectorTable]:
+    """Extract horizontal-rule-only tables (LaTeX ``booktabs`` / modern academic & financial tables).
+
+    Uses ``toprule`` / ``midrule`` / ``bottomrule`` (and optional partial ``cmidrule`` rules)
+    to isolate header vs. body zones, computes X-column bands strictly from body data rows so
+    spanning parent headers never collapse adjacent columns, and maps multi-row headers +
+    ``cmidrule`` intervals onto those column bands with exact ``colspan``.
+    """
+    if len(h_segs) < 3:
+        return []
+
+    # Merge collinear horizontal segments at each snapped Y coordinate
+    ys_all = _cluster_coords([s[0] for s in h_segs], tol=_SNAP_TOL)
+    if len(ys_all) < 3:
+        return []
+
+    rules_by_y: list[tuple[float, list[tuple[float, float]]]] = []
+    for y_val in ys_all:
+        segs = [(hx0, hx1) for hy, hx0, hx1 in h_segs if abs(hy - y_val) <= _SNAP_TOL + 0.5]
+        merged = _merge_intervals(segs, gap=3.0)
+        if merged:
+            rules_by_y.append((y_val, merged))
+
+    # Identify full-width horizontal rules (width >= 85pt) not inside already-extracted ruled tables
+    full_rules: list[tuple[float, float, float]] = []
+    for y_val, intervals in rules_by_y:
+        longest = max(intervals, key=lambda iv: iv[1] - iv[0])
+        if longest[1] - longest[0] < 85.0:
+            continue
+        cx = (longest[0] + longest[1]) * 0.5
+        if any(bx0 - 4.0 <= cx <= bx1 + 4.0 and by0 - 4.0 <= y_val <= by1 + 4.0 for bx0, by0, bx1, by1 in excluded_bboxes):
+            continue
+        full_rules.append((y_val, longest[0], longest[1]))
+
+    if len(full_rules) < 3:
+        return []
+
+    # Group full-width rules sharing consistent [x0, x1] bounds into candidate booktabs stacks
+    stacks: list[list[tuple[float, float, float]]] = []
+    used_rule = [False] * len(full_rules)
+    for i in range(len(full_rules)):
+        if used_rule[i]:
+            continue
+        y0, rx0, rx1 = full_rules[i]
+        stack = [full_rules[i]]
+        used_rule[i] = True
+        for j in range(i + 1, len(full_rules)):
+            if used_rule[j]:
+                continue
+            yj, x0j, x1j = full_rules[j]
+            if yj - stack[-1][0] > 420.0:
+                break
+            if abs(x0j - rx0) <= 14.0 and abs(x1j - rx1) <= 14.0:
+                stack.append(full_rules[j])
+                used_rule[j] = True
+        if len(stack) >= 3:
+            stacks.append(stack)
+
+    recovered: list[FastVectorTable] = []
+    for stack in stacks:
+        tx0 = min(r[1] for r in stack)
+        tx1 = max(r[2] for r in stack)
+        ty0 = stack[0][0]
+        ty1 = stack[-1][0]
+        if (tx1 - tx0) < 85.0 or (ty1 - ty0) < 24.0:
+            continue
+
+        # Skip if >= 3 vertical rules cross this box (already handled by closed ruled grid clustering)
+        crossing_v = sum(
+            1
+            for vx, vy0, vy1 in v_segs
+            if tx0 - 4.0 <= vx <= tx1 + 4.0 and min(vy1, ty1) - max(vy0, ty0) >= (ty1 - ty0) * 0.35
+        )
+        if crossing_v >= 3:
+            continue
+
+        # Extract word-level boxes inside [tx0, tx1] x [ty0, ty1] for accurate column gap separation
+        words: list[tuple[float, float, float, float, str]] = []
+        if page is not None and hasattr(page, "get_text"):
+            try:
+                raw_words = page.get_text("words", clip=fitz.Rect(tx0 - 3.0, ty0 - 2.0, tx1 + 3.0, ty1 + 2.0))
+                for rw in raw_words:
+                    if len(rw) >= 5 and str(rw[4]).strip():
+                        wx0, wy0, wx1, wy1 = float(rw[0]), float(rw[1]), float(rw[2]), float(rw[3])
+                        wcy = (wy0 + wy1) * 0.5
+                        if ty0 - 1.5 <= wcy <= ty1 + 1.5:
+                            words.append((wx0, wy0, wx1, wy1, _clean_span_text(str(rw[4]))))
+            except Exception:
+                words = []
+        if not words:
+            for sx0, sy0, sx1, sy1, stext in page_spans:
+                cx = (sx0 + sx1) * 0.5
+                cy = (sy0 + sy1) * 0.5
+                if tx0 - 3.0 <= cx <= tx1 + 3.0 and ty0 - 1.5 <= cy <= ty1 + 1.5:
+                    words.append((sx0, sy0, sx1, sy1, stext))
+        if len(words) < 4:
+            continue
+
+        # Choose the header-separating midrule (first internal full-width rule with text above & below)
+        y_mid: float | None = None
+        for cand_rule in stack[1:-1]:
+            ym = cand_rule[0]
+            above = sum(1 for w in words if ty0 <= (w[1] + w[3]) * 0.5 < ym)
+            below = sum(1 for w in words if ym < (w[1] + w[3]) * 0.5 <= ty1)
+            if above >= 2 and below >= 2:
+                y_mid = ym
+                break
+        if y_mid is None:
+            continue
+
+        # Group words into visual lines by vertical center
+        words.sort(key=lambda w: ((w[1] + w[3]) * 0.5, w[0]))
+        v_lines: list[list[tuple[float, float, float, float, str]]] = []
+        for w in words:
+            wcy = (w[1] + w[3]) * 0.5
+            if not v_lines:
+                v_lines.append([w])
+                continue
+            mean_cy = sum((item[1] + item[3]) * 0.5 for item in v_lines[-1]) / len(v_lines[-1])
+            if abs(wcy - mean_cy) <= 3.2:
+                v_lines[-1].append(w)
+            else:
+                v_lines[-1].sort(key=lambda item: item[0])
+                v_lines.append([w])
+        if v_lines:
+            v_lines[-1].sort(key=lambda item: item[0])
+
+        header_lines = [ln for ln in v_lines if sum((w[1] + w[3]) * 0.5 for w in ln) / len(ln) < y_mid]
+        body_lines = [ln for ln in v_lines if sum((w[1] + w[3]) * 0.5 for w in ln) / len(ln) > y_mid]
+        if not header_lines or not body_lines or len(header_lines) > 4:
+            continue
+
+        # Estimate normal intra-phrase space gap vs inter-column gap from body words
+        intra_gaps: list[float] = []
+        for ln in body_lines:
+            for a, b in zip(ln, ln[1:], strict=False):
+                g = b[0] - a[2]
+                if 0.0 < g <= 10.0:
+                    intra_gaps.append(g)
+        median_space = sorted(intra_gaps)[len(intra_gaps) // 2] if intra_gaps else 2.5
+        col_gap = max(7.0, median_space * 2.2)
+
+        # Segment each body line into horizontal chunks, then cluster body chunks into column bands
+        body_segments_per_line: list[list[tuple[float, float, str]]] = []
+        for ln in body_lines:
+            segs: list[list[tuple[float, float, float, float, str]]] = [[ln[0]]]
+            for prev_w, cur_w in zip(ln, ln[1:], strict=False):
+                if cur_w[0] - prev_w[2] >= col_gap:
+                    segs.append([cur_w])
+                else:
+                    segs[-1].append(cur_w)
+            body_segments_per_line.append(
+                [(s[0][0], s[-1][2], " ".join(x[4] for x in s)) for s in segs]
+            )
+
+        # Exclude single-segment section sub-banners inside body when computing column X-bands
+        multi_seg_body = [segs for segs in body_segments_per_line if len(segs) >= 2]
+        if not multi_seg_body or len(multi_seg_body) / len(body_segments_per_line) < 0.5:
+            continue
+
+        intervals = sorted((s[0], s[1]) for segs in multi_seg_body for s in segs)
+        col_bands: list[tuple[float, float]] = [intervals[0]]
+        for ix0, ix1 in intervals[1:]:
+            px0, px1 = col_bands[-1]
+            if ix0 - px1 < max(5.5, col_gap * 0.75):
+                col_bands[-1] = (px0, max(px1, ix1))
+            else:
+                col_bands.append((ix0, ix1))
+
+        # Merge complementary bands that never co-occur on the same body row
+        merged_changed = True
+        while merged_changed and len(col_bands) > 2:
+            merged_changed = False
+            occ: list[set[int]] = [set() for _ in col_bands]
+            for r_i, segs in enumerate(multi_seg_body):
+                for sx0, sx1, _ in segs:
+                    scx = (sx0 + sx1) * 0.5
+                    best_c = min(
+                        range(len(col_bands)),
+                        key=lambda c: max(0.0, col_bands[c][0] - scx, scx - col_bands[c][1]),
+                    )
+                    occ[best_c].add(r_i)
+            for c_i in range(len(col_bands) - 1):
+                if (col_bands[c_i + 1][0] - col_bands[c_i][1]) <= 60.0 and not (occ[c_i] & occ[c_i + 1]):
+                    if min(len(occ[c_i]), len(occ[c_i + 1])) <= max(1, len(multi_seg_body) // 4):
+                        col_bands[c_i : c_i + 2] = [(col_bands[c_i][0], col_bands[c_i + 1][1])]
+                        merged_changed = True
+                        break
+
+        col_count = len(col_bands)
+        if col_count < 2 or col_count > 30:
+            continue
+
+        # Prose callout box guard: reject if cells look like long prose sentences
+        sample_word_counts = [len(txt.split()) for segs in multi_seg_body for _, _, txt in segs if txt]
+        if not sample_word_counts or sorted(sample_word_counts)[len(sample_word_counts) // 2] > 7:
+            continue
+
+        # Build Synthetic X grid coordinates separating col_bands
+        col_xs = [tx0]
+        for a, b in zip(col_bands, col_bands[1:], strict=False):
+            col_xs.append((a[1] + b[0]) * 0.5)
+        col_xs.append(tx1)
+
+        all_lines = [*header_lines, *body_lines]
+        row_count = len(all_lines)
+        line_ys = [
+            (min(w[1] for w in ln), max(w[3] for w in ln))
+            for ln in all_lines
+        ]
+        row_ys = [ty0]
+        for a, b in zip(line_ys, line_ys[1:], strict=False):
+            row_ys.append((a[1] + b[0]) * 0.5)
+        row_ys.append(ty1)
+
+        # Collect partial cmidrule segments inside the header zone (ty0 < y < y_mid)
+        cmidrules: list[tuple[float, float, float]] = []
+        for y_val, ivs in rules_by_y:
+            if ty0 + 2.0 < y_val < y_mid - 2.0:
+                for ix0, ix1 in ivs:
+                    if tx0 - 4.0 <= ix0 and ix1 <= tx1 + 4.0 and (ix1 - ix0) < (tx1 - tx0) * 0.92:
+                        cmidrules.append((y_val, ix0, ix1))
+
+        rows_out: list[list[object]] = []
+        cells_flat: list[object] = [None] * (row_count * col_count)
+        has_spanning = False
+
+        # Map header lines onto col_bands with colspan inference!
+        n_hdr = len(header_lines)
+        for h_idx, ln in enumerate(header_lines):
+            # Split header words by col_gap OR cmidrule boundaries right below this header tier
+            ln_y1 = line_ys[h_idx][1]
+            active_cmids = [
+                (cx0, cx1)
+                for cy_r, cx0, cx1 in cmidrules
+                if ln_y1 - 1.0 <= cy_r <= (line_ys[h_idx + 1][0] + 2.0 if h_idx + 1 < n_hdr else y_mid)
+            ]
+            h_segs_line: list[list[tuple[float, float, float, float, str]]] = [[ln[0]]]
+            for prev_w, cur_w in zip(ln, ln[1:], strict=False):
+                same_cmid = any(
+                    cx0 - 3.0 <= (prev_w[0] + prev_w[2]) * 0.5 <= cx1 + 3.0
+                    and cx0 - 3.0 <= (cur_w[0] + cur_w[2]) * 0.5 <= cx1 + 3.0
+                    for cx0, cx1 in active_cmids
+                )
+                diff_cmid = bool(active_cmids) and not same_cmid and (
+                    any(cx0 - 3.0 <= (prev_w[0] + prev_w[2]) * 0.5 <= cx1 + 3.0 for cx0, cx1 in active_cmids)
+                    or any(cx0 - 3.0 <= (cur_w[0] + cur_w[2]) * 0.5 <= cx1 + 3.0 for cx0, cx1 in active_cmids)
+                )
+                if diff_cmid or (not same_cmid and (cur_w[0] - prev_w[2]) >= col_gap):
+                    h_segs_line.append([cur_w])
+                else:
+                    h_segs_line[-1].append(cur_w)
+
+            row_vals: list[object] = ["" for _ in range(col_count)]
+            occupied = [False] * col_count
+            for seg in h_segs_line:
+                sx0, sx1 = seg[0][0], seg[-1][2]
+                stxt = _clean_span_text(" ".join(w[4] for w in seg))
+                # Expand segment span to matching cmidrule if enclosed by one
+                for cx0, cx1 in active_cmids:
+                    if cx0 - 4.0 <= sx0 and sx1 <= cx1 + 4.0:
+                        sx0, sx1 = min(sx0, cx0), max(sx1, cx1)
+                        break
+                overlapped = [
+                    c
+                    for c, (bx0, bx1) in enumerate(col_bands)
+                    if not occupied[c] and min(sx1, bx1) - max(sx0, bx0) >= -2.0 and sx0 <= bx1 + 4.0 and sx1 >= bx0 - 4.0
+                    and (min(sx1, bx1) - max(sx0, bx0) > 2.0 or (bx0 <= (sx0 + sx1) * 0.5 <= bx1))
+                ]
+                if not overlapped:
+                    scx = (sx0 + sx1) * 0.5
+                    free_cols = [c for c in range(col_count) if not occupied[c]]
+                    if not free_cols:
+                        continue
+                    nearest = min(
+                        free_cols,
+                        key=lambda c: max(0.0, col_bands[c][0] - scx, scx - col_bands[c][1]),
+                    )
+                    overlapped = [nearest]
+                # Only allow multi-column span on parent header tiers (h_idx < n_hdr - 1)
+                if h_idx == n_hdr - 1 and len(overlapped) > 1:
+                    scx = (sx0 + sx1) * 0.5
+                    nearest = min(
+                        overlapped,
+                        key=lambda c: abs((col_bands[c][0] + col_bands[c][1]) * 0.5 - scx),
+                    )
+                    overlapped = [nearest]
+                c_start, c_end = min(overlapped), max(overlapped)
+                if c_end > c_start:
+                    has_spanning = True
+                cell_rect = (col_xs[c_start], row_ys[h_idx], col_xs[c_end + 1], row_ys[h_idx + 1])
+                row_vals[c_start] = stxt
+                cells_flat[h_idx * col_count + c_start] = cell_rect
+                for c in range(c_start + 1, c_end + 1):
+                    occupied[c] = True
+                    row_vals[c] = None
+                    cells_flat[h_idx * col_count + c] = cell_rect
+                occupied[c_start] = True
+            for c in range(col_count):
+                if cells_flat[h_idx * col_count + c] is None:
+                    cells_flat[h_idx * col_count + c] = (col_xs[c], row_ys[h_idx], col_xs[c + 1], row_ys[h_idx + 1])
+            rows_out.append(row_vals)
+
+        # Map body rows onto col_bands
+        for b_offset, ln in enumerate(body_lines):
+            r_idx = n_hdr + b_offset
+            buckets: list[list[str]] = [[] for _ in range(col_count)]
+            for wx0, _wy0, wx1, _wy1, wtxt in ln:
+                wcx = (wx0 + wx1) * 0.5
+                best_c = min(
+                    range(col_count),
+                    key=lambda c: max(0.0, col_bands[c][0] - wcx, wcx - col_bands[c][1]),
+                )
+                buckets[best_c].append(wtxt)
+            row_vals = [_clean_span_text(" ".join(b)) for b in buckets]
+            for c in range(col_count):
+                cells_flat[r_idx * col_count + c] = (col_xs[c], row_ys[r_idx], col_xs[c + 1], row_ys[r_idx + 1])
+            rows_out.append(row_vals)
+
+        norm_grid = [[_normalize_cell(str(cell) if cell is not None else "") for cell in row] for row in rows_out]
+        norm_grid = [row for row in norm_grid if any(row)]
+        if len(norm_grid) < 2:
+            continue
+
+        recovered.append(
+            FastVectorTable(
+                bbox=(float(tx0), float(ty0), float(tx1), float(ty1)),
+                rows=rows_out,
+                row_count=row_count,
+                col_count=col_count,
+                cells=cells_flat,
+                has_spanning_cells=has_spanning,
+                normalized_grid=norm_grid,
+            )
+        )
+
+    return recovered
+
+
 def extract_fast_vector_tables(
     page_dict: dict[str, Any],
     drawings: list[dict[str, Any]],
     *,
     page: fitz.Page | None = None,
 ) -> tuple[list[FastVectorTable], bool]:
-    """Extract ruled tables from vector drawings + pre-extracted ``page_dict`` spans.
+    """Extract ruled tables (both closed grids and horizontal-rule ``booktabs`` tables)
+    from vector drawings + pre-extracted ``page_dict`` spans.
 
     Returns ``(tables, reliable)``:
     - When ``reliable`` is True, all ruled structures on the page were cleanly parsed
@@ -283,13 +630,8 @@ def extract_fast_vector_tables(
     - When ``reliable`` is False, callers should fall back to ``page.find_tables()``.
     """
     h_segs, v_segs = extract_drawing_segments(drawings)
-    if len(h_segs) < 3 or len(v_segs) < 3:
-        # Could be horizontal-only ruled table (e.g. booktabs) -> fall back if >= 3 h_segs
-        return [], len(h_segs) < 3
-
-    clusters = _cluster_segments_into_tables(h_segs, v_segs)
-    if not clusters:
-        return [], False
+    if len(h_segs) < 3:
+        return [], True
 
     # Pre-collect all text spans from page_dict once: (x0, y0, x1, y1, text)
     page_spans: list[tuple[float, float, float, float, str]] = []
@@ -305,6 +647,23 @@ def extract_fast_vector_tables(
                 if not bbox or len(bbox) < 4:
                     continue
                 page_spans.append((float(bbox[0]), float(bbox[1]), float(bbox[2]), float(bbox[3]), text))
+
+    if len(v_segs) < 3:
+        booktabs = _extract_booktabs_tables(
+            page_spans, h_segs, v_segs, excluded_bboxes=[], page=page
+        )
+        if booktabs:
+            return booktabs, True
+        return [], False
+
+    clusters = _cluster_segments_into_tables(h_segs, v_segs)
+    if not clusters:
+        booktabs = _extract_booktabs_tables(
+            page_spans, h_segs, v_segs, excluded_bboxes=[], page=page
+        )
+        if booktabs:
+            return booktabs, True
+        return [], False
 
     tables: list[FastVectorTable] = []
     rejected_as_figure = False
@@ -632,6 +991,18 @@ def extract_fast_vector_tables(
             if not contained:
                 kept_tables.append(cand)
         tables = kept_tables
+
+    # Also check for horizontal-rule-only (booktabs) tables outside already-extracted closed grids
+    booktabs_extra = _extract_booktabs_tables(
+        page_spans,
+        h_segs,
+        v_segs,
+        excluded_bboxes=[t.bbox for t in tables],
+        page=page,
+    )
+    if booktabs_extra:
+        tables.extend(booktabs_extra)
+        tables.sort(key=lambda t: (t.bbox[1], t.bbox[0]))
 
     # If we cleanly parsed tables OR explicitly rejected decorative vector figures,
     # mark reliable=True so we don't waste seconds falling back to find_tables() on diagrams.

@@ -548,12 +548,30 @@ def _analyze_page_chunk(
                         )
                     )
                 if block_lines:
-                    cached_blocks.append(
-                        CachedPageBlock(bbox=(bx0, by0, bx1, by1), lines=tuple(block_lines))
-                    )
+                    # PDF generators sometimes group left- and right-column lines into one block.
+                    # Split cleanly when a central gutter separates all lines into left & right halves.
+                    if page_width > 0 and len(block_lines) >= 2:
+                        left_lns = [ln for ln in block_lines if ln.bbox[2] < page_width * 0.49]
+                        right_lns = [ln for ln in block_lines if ln.bbox[0] > page_width * 0.51]
+                        line_groups = (
+                            (left_lns, right_lns)
+                            if left_lns and right_lns and len(left_lns) + len(right_lns) == len(block_lines)
+                            else (block_lines,)
+                        )
+                    else:
+                        line_groups = (block_lines,)
+                    for grp in line_groups:
+                        gbbox = (
+                            min(ln.bbox[0] for ln in grp),
+                            min(ln.bbox[1] for ln in grp),
+                            max(ln.bbox[2] for ln in grp),
+                            max(ln.bbox[3] for ln in grp),
+                        )
+                        cached_blocks.append(CachedPageBlock(bbox=gbbox, lines=tuple(grp)))
 
             page_text = "\n".join(text_lines_flat).strip()
-            is_multicolumn = _detect_page_multicolumn(list(raw_blocks), page_width)
+            split_block_dicts = [{"type": 0, "bbox": cb.bbox} for cb in cached_blocks]
+            is_multicolumn = _detect_page_multicolumn(split_block_dicts, page_width)
             img_ratio = min(page_img_area / page_area, 1.0) if page_area > 0 else 0.0
 
             try:

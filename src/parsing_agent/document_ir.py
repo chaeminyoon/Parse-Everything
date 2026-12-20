@@ -25,7 +25,11 @@ _LIST_RE = re.compile(r"^\s*(?:[-*+•·◦▪●]|\d+[.)])\s+")
 
 
 def _extract_header_numeric_pairs(
-    headers: list[str], rows: list[list[str]]
+    headers: list[str],
+    rows: list[list[str]],
+    *,
+    row_paths: list[list[str]] | None = None,
+    column_paths: list[list[str]] | None = None,
 ) -> list[dict[str, Any]]:
     pairs: list[dict[str, Any]] = []
     financial = period_header(headers)
@@ -38,7 +42,16 @@ def _extract_header_numeric_pairs(
         else {}
     )
     for r_idx, row in enumerate(rows):
-        row_label = str(row[0]).strip() if row else ""
+        r_path = (
+            row_paths[r_idx]
+            if row_paths and r_idx < len(row_paths) and row_paths[r_idx]
+            else ([str(row[0]).strip()] if row and str(row[0]).strip() else [])
+        )
+        row_label = (
+            " / ".join(r_path)
+            if len(r_path) > 1
+            else (str(row[0]).strip() if row else "")
+        )
         for c_idx, cell in enumerate(row):
             if monthly and c_idx == 0:
                 continue  # Ages in group names are not observations.
@@ -49,6 +62,11 @@ def _extract_header_numeric_pairs(
             if not nums:
                 continue
             header = str(headers[c_idx]).strip() if c_idx < len(headers) else ""
+            c_path = (
+                column_paths[c_idx]
+                if column_paths and c_idx < len(column_paths)
+                else ([p.strip() for p in header.split(" / ") if p.strip()] if header else [])
+            )
             if financial:
                 if c_idx == 0 or compact(header) == "주석":
                     continue
@@ -58,16 +76,19 @@ def _extract_header_numeric_pairs(
                 }:
                     nums = [compact(cell_str)]
             for num in nums:
-                pairs.append(
-                    {
-                        "header": header,
-                        "row_label": row_label,
-                        **({"section": sections[r_idx]} if r_idx in sections else {}),
-                        "value": num,
-                        "row_index": r_idx,
-                        "col_index": c_idx,
-                    }
-                )
+                entry: dict[str, Any] = {
+                    "header": header,
+                    "row_label": row_label,
+                    **({"section": sections[r_idx]} if r_idx in sections else {}),
+                    "value": num,
+                    "row_index": r_idx,
+                    "col_index": c_idx,
+                }
+                if len(r_path) > 1:
+                    entry["row_path"] = list(r_path)
+                if len(c_path) > 1:
+                    entry["column_path"] = list(c_path)
+                pairs.append(entry)
     return pairs
 
 
@@ -83,11 +104,23 @@ class IRTable:
     col_count: int
     has_spanning_cells: bool = False
     header_numeric_pairs: list[dict[str, Any]] = field(default_factory=list)
-
     period_columns: list[dict[str, Any]] = field(default_factory=list)
+    cells_2d: list[dict[str, Any]] = field(default_factory=list)
+    column_paths: list[list[str]] = field(default_factory=list)
+    row_paths: list[list[str]] = field(default_factory=list)
+    page_bboxes: dict[int, list[float]] | None = None
+    provenance: str | None = None
+
+    def to_html(self) -> str:
+        from parsing_agent.table_ir import render_cells_2d_to_html
+
+        if self.cells_2d:
+            max_r = max((int(c["row"]) + int(c.get("rowspan", 1)) for c in self.cells_2d), default=self.row_count)
+            return render_cells_2d_to_html(self.cells_2d, max_r, self.col_count)
+        return ""
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        payload: dict[str, Any] = {
             "table_id": self.table_id,
             "pages": list(self.pages),
             "bbox": list(self.bbox) if self.bbox is not None else None,
@@ -97,13 +130,21 @@ class IRTable:
             "row_count": self.row_count,
             "col_count": self.col_count,
             "has_spanning_cells": self.has_spanning_cells,
-            **(
-                {"period_columns": list(self.period_columns)}
-                if self.period_columns
-                else {}
-            ),
-            "header_numeric_pairs": list(self.header_numeric_pairs),
         }
+        if self.provenance:
+            payload["provenance"] = self.provenance
+        if self.page_bboxes:
+            payload["page_bboxes"] = {str(k): list(v) for k, v in self.page_bboxes.items()}
+        if self.column_paths:
+            payload["column_paths"] = [list(p) for p in self.column_paths]
+        if self.row_paths:
+            payload["row_paths"] = [list(p) for p in self.row_paths]
+        if self.cells_2d:
+            payload["cells_2d"] = [dict(c) for c in self.cells_2d]
+        if self.period_columns:
+            payload["period_columns"] = list(self.period_columns)
+        payload["header_numeric_pairs"] = list(self.header_numeric_pairs)
+        return payload
 
 
 @dataclass(slots=True)
@@ -332,6 +373,14 @@ def build_document_ir(
             pages = [int(p) for p in (item.get("pages") or ()) if isinstance(p, int)]
             if not pages and isinstance(page, int):
                 pages = [page]
+            col_paths = [list(p) for p in (item.get("column_paths") or ())]
+            r_paths = [list(p) for p in (item.get("row_paths") or ())]
+            raw_page_bboxes = item.get("page_bboxes")
+            page_bboxes = (
+                {int(k): [float(v) for v in vals] for k, vals in raw_page_bboxes.items() if isinstance(vals, (list, tuple)) and len(vals) == 4}
+                if isinstance(raw_page_bboxes, dict)
+                else None
+            )
             ir_table = IRTable(
                 table_id=str(item.get("table_id") or f"t-{len(tables) + 1}"),
                 pages=pages,
@@ -347,7 +396,17 @@ def build_document_ir(
                 col_count=int(item.get("col_count") or len(headers)),
                 has_spanning_cells=bool(item.get("has_spanning_cells")),
                 period_columns=list(item.get("period_columns") or []),
-                header_numeric_pairs=_extract_header_numeric_pairs(headers, rows),
+                cells_2d=[dict(c) for c in (item.get("cells_2d") or ())],
+                column_paths=col_paths,
+                row_paths=r_paths,
+                page_bboxes=page_bboxes,
+                provenance=str(item["provenance"]) if item.get("provenance") else None,
+                header_numeric_pairs=_extract_header_numeric_pairs(
+                    headers,
+                    rows,
+                    row_paths=r_paths or None,
+                    column_paths=col_paths or None,
+                ),
             )
             tables.append(ir_table)
             elements.append(

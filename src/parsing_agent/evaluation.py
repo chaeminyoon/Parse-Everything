@@ -1265,7 +1265,8 @@ class DeterministicEvaluator(CandidateEvaluator):
             # A label-count heuristic mistakes dotted row leaders for many separate tables.
             # Only use exact bindings when every page contains one recovered monthly grid.
             if (
-                "not seasonally adjusted" in source_text.lower()
+                getattr(self._config, "domain_table_plugins_enabled", True)
+                and "not seasonally adjusted" in source_text.lower()
                 and source.path.is_file()
             ):
                 from parsing_agent.monthly_tables import (
