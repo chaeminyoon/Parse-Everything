@@ -1,12 +1,14 @@
-<p align="right">
+<p align="center">
   <a href="README.md">English</a> · <a href="README.ko.md">한국어</a>
 </p>
 
-# Parse Everything
+<h1 align="center">Parse Everything</h1>
 
-[![CI](https://github.com/chaeminyoon/Parse-Everything/actions/workflows/ci.yml/badge.svg)](https://github.com/chaeminyoon/Parse-Everything/actions/workflows/ci.yml)
-[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
-![Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-3776AB.svg)
+<p align="center">
+  <a href="https://github.com/chaeminyoon/Parse-Everything/actions/workflows/ci.yml"><img src="https://github.com/chaeminyoon/Parse-Everything/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-yellow.svg" alt="License: MIT"></a>
+  <img src="https://img.shields.io/badge/Python-3.11%2B-3776AB.svg" alt="Python 3.11+">
+</p>
 
 Document parser that converts PDFs, scans, and Office files into Markdown and coordinate-grounded JSON (`DocumentIR`). After parsing, it runs deterministic checks on numeric retention, header bindings, table columns, and reading order, then marks each document `auto_accept` or `human_review`. Runs locally with no API key; optional LLM judge and VLM escalation are off by default.
 

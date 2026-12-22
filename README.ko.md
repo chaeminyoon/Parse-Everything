@@ -1,12 +1,14 @@
-<p align="right">
+<p align="center">
   <a href="README.md">English</a> · <a href="README.ko.md">한국어</a>
 </p>
 
-# Parse Everything
+<h1 align="center">Parse Everything</h1>
 
-[![CI](https://github.com/chaeminyoon/Parse-Everything/actions/workflows/ci.yml/badge.svg)](https://github.com/chaeminyoon/Parse-Everything/actions/workflows/ci.yml)
-[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
-![Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-3776AB.svg)
+<p align="center">
+  <a href="https://github.com/chaeminyoon/Parse-Everything/actions/workflows/ci.yml"><img src="https://github.com/chaeminyoon/Parse-Everything/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-yellow.svg" alt="License: MIT"></a>
+  <img src="https://img.shields.io/badge/Python-3.11%2B-3776AB.svg" alt="Python 3.11+">
+</p>
 
 PDF, 스캔 문서, 오피스 파일을 Markdown과 좌표 근거가 포함된 JSON(`DocumentIR`)으로 변환하는 문서 파서입니다. 파싱 직후 숫자 보존율, 헤더-수치 결합, 표 열 일관성, 읽기 순서를 결정적으로 검사해 각 문서를 `auto_accept` 또는 `human_review`로 분류합니다. API 키 없이 로컬에서 동작하며, 선택적 LLM judge와 VLM 에스컬레이션은 기본 비활성 상태입니다.
 
