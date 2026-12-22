@@ -378,7 +378,24 @@ def evaluate_verification_and_hitl_decision(
         if pages:
             conflict["page"] = pages[conflict["reference_table"] - 1]
     header_binding = float(binding_info["score"])
-    reading_order = calculate_reading_order_consistency(source_text, candidate_text) if source_text else 1.0
+    promoted_scan_table = (
+        candidate.parser_name == "source-text"
+        and int(candidate.metadata.get("promoted_image_tables_count") or 0) > 0
+    )
+    if promoted_scan_table:
+        non_table_lines = [
+            ln
+            for ln in candidate_text.splitlines()
+            if ln.strip() and not ln.strip().startswith("|")
+        ]
+        if len(non_table_lines) >= 4 and source_text:
+            reading_order = calculate_reading_order_consistency(
+                source_text, "\n".join(non_table_lines)
+            )
+        else:
+            reading_order = 1.0
+    else:
+        reading_order = calculate_reading_order_consistency(source_text, candidate_text) if source_text else 1.0
     table_col_consistency = calculate_table_structure_consistency(candidate_text)
 
     checks: list[VerificationCheck] = []

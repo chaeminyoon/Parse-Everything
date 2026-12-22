@@ -201,12 +201,17 @@ class WorkflowRunner:
             from parsing_agent.image_tables import analyze
 
             try:
+                effective_table_ocr_lang = self._config.image_table_ocr_lang or (
+                    self._config.ocr_languages
+                    if (self._config.ocr_enabled or is_image_source(source))
+                    else None
+                )
                 visual = analyze(
                     source.path,
                     self._config.image_table_models,
                     max_pages=self._config.image_table_max_pages,
                     max_tables=self._config.image_table_max_tables,
-                    ocr_lang=self._config.image_table_ocr_lang,
+                    ocr_lang=effective_table_ocr_lang,
                     recover=self._config.recover_tables,
                 )
             except Exception as exc:  # Preserve the primary parse.
@@ -1872,6 +1877,7 @@ class WorkflowRunner:
                 existing_table_rects_by_page.setdefault(rtbl.page_number, []).append(fitz.Rect(rtbl.bbox))
 
         promoted_md_by_page: dict[int, list[str]] = {}
+        promoted_ir_by_page: dict[int, list[dict[str, object]]] = {}
         promoted_ir: list[dict[str, object]] = []
 
         for reg_idx, t_dict in enumerate(raw_tables, start=1):
@@ -1904,11 +1910,13 @@ class WorkflowRunner:
                 continue
             ir_payload["text"] = md_table
             promoted_md_by_page.setdefault(page_no, []).append(md_table)
+            promoted_ir_by_page.setdefault(page_no, []).append(ir_payload)
             promoted_ir.append(ir_payload)
 
         if not promoted_ir:
             return
 
+        is_ocr_text_candidate = result.best_candidate.parser_name == "source-text"
         content = result.best_candidate.content
         if "<!-- page " in content:
             page_split_re = re.compile(r"(<!--\s*page\s+(\d+)\s*-->)")
@@ -1920,14 +1928,25 @@ class WorkflowRunner:
                 p_num = int(p_str)
                 extra_tables = promoted_md_by_page.get(p_num)
                 if extra_tables:
-                    rebuilt.append(f"{marker}{body.rstrip()}\n\n" + "\n\n".join(extra_tables) + "\n\n")
+                    if is_ocr_text_candidate:
+                        replaced_body = self._replace_flat_ocr_table_lines(
+                            body, extra_tables, promoted_ir_by_page.get(p_num, [])
+                        )
+                        rebuilt.append(f"{marker}\n\n{replaced_body.strip()}\n\n")
+                    else:
+                        rebuilt.append(f"{marker}{body.rstrip()}\n\n" + "\n\n".join(extra_tables) + "\n\n")
                 else:
                     rebuilt.append(f"{marker}{body}")
                 idx += 3
             new_content = "".join(rebuilt).strip() + ("\n" if content.endswith("\n") else "")
         else:
             all_md = [md for p_no in sorted(promoted_md_by_page) for md in promoted_md_by_page[p_no]]
-            new_content = (content.rstrip() + "\n\n" + "\n\n".join(all_md)).strip() + ("\n" if content.endswith("\n") else "")
+            if is_ocr_text_candidate:
+                new_content = self._replace_flat_ocr_table_lines(
+                    content, all_md, promoted_ir
+                ).strip() + ("\n" if content.endswith("\n") else "")
+            else:
+                new_content = (content.rstrip() + "\n\n" + "\n\n".join(all_md)).strip() + ("\n" if content.endswith("\n") else "")
 
         updated_ir = [*existing_ir, *promoted_ir]
         new_meta = {
@@ -1948,3 +1967,122 @@ class WorkflowRunner:
             },
         )
         result.report["image_tables"]["promoted_to_mainline"] = len(promoted_ir)
+
+        # Re-evaluate metrics, verification checks, and Jev decision on the promoted 2D candidate
+        try:
+            new_metrics = self._evaluator.evaluate(source, result.best_candidate)
+            gate_failures = self._quality_gate_failures(new_metrics)
+            hitl_decision = evaluate_verification_and_hitl_decision(
+                source,
+                result.best_candidate,
+                new_metrics,
+                self._config,
+                quality_gate_failures=gate_failures,
+            )
+            if getattr(self._config, "jev_enabled", True):
+                from parsing_agent.jev_router import JevDecisionAdapter, apply_jev_rescue_to_hitl
+
+                jev_verdict = JevDecisionAdapter(self._config).evaluate(
+                    source,
+                    result.best_candidate,
+                    new_metrics,
+                    hitl_decision,
+                )
+                if not hitl_decision.auto_processable and jev_verdict.action == "auto_accept":
+                    hitl_decision = apply_jev_rescue_to_hitl(hitl_decision, jev_verdict)
+                result.report["jev_decision"] = jev_verdict.to_dict()
+            result.metrics = new_metrics
+            result.document_summary = self._build_document_summary(
+                source, result.best_candidate.revision.render()
+            )
+            result.report["revision"] = result.best_candidate.revision.report()
+            result.report["quality_gate"] = {
+                "passed": not gate_failures,
+                "selected_candidate_passed": not gate_failures,
+                "selected_candidate_failed_checks": gate_failures,
+            }
+            result.report["verification"] = hitl_decision.to_verification_dict()
+            result.report["human_review_decision"] = hitl_decision.to_decision_dict()
+        except Exception:  # noqa: BLE001 - keep initial verification if re-eval fails
+            pass
+
+    @staticmethod
+    def _replace_flat_ocr_table_lines(
+        body: str,
+        md_tables: list[str],
+        ir_tables: list[dict[str, object]],
+    ) -> str:
+        """Replace flat OCR lines covered by promoted 2D ``ir_tables`` in-place without duplicating prose."""
+        if not body.strip():
+            return "\n\n".join(md_tables)
+        caption_re = re.compile(
+            r"^\s*(?:"
+            r"(?:table|figure|fig\.?|<\s*표|\uD45C|<\s*그림|\uADF8\uB9BC)\s*[A-Za-z]?-?\d+"
+            r"|\[(?:numbers|units|in\s+thousands|in\s+millions)[^\]]*\]"
+            r"|\(\s*(?:단위|unit)[^)]*\)"
+            r")",
+            re.IGNORECASE,
+        )
+        token_re = re.compile(r"[0-9A-Za-z\uac00-\ud7a3]+")
+
+        current_lines = body.splitlines()
+        for md_tbl, ir_tbl in zip(md_tables, ir_tables):
+            tbl_tokens: set[str] = set()
+            for row in [ir_tbl.get("headers") or [], *(ir_tbl.get("rows") or [])]:
+                if not isinstance(row, (list, tuple)):
+                    continue
+                for cell in row:
+                    for tok in token_re.findall(str(cell).lower()):
+                        if len(tok) >= 2 or tok.isdigit():
+                            tbl_tokens.add(tok)
+            if not tbl_tokens:
+                current_lines.extend(["", md_tbl])
+                continue
+
+            line_hits: list[bool] = []
+            for ln in current_lines:
+                stripped = ln.strip()
+                if not stripped or stripped.startswith(("#", "|", "![")) or caption_re.match(stripped):
+                    line_hits.append(False)
+                    continue
+                toks = [t for t in token_re.findall(stripped.lower()) if len(t) >= 2 or t.isdigit()]
+                if not toks:
+                    line_hits.append(False)
+                    continue
+                overlap = sum(1 for t in toks if t in tbl_tokens) / len(toks)
+                line_hits.append(overlap >= 0.55)
+
+            # Bridge single blank/noisy lines sandwiched between two table-hit lines
+            bridged = list(line_hits)
+            for idx in range(1, len(bridged) - 1):
+                if not bridged[idx] and bridged[idx - 1] and bridged[idx + 1]:
+                    stripped = current_lines[idx].strip()
+                    if not stripped or (not stripped.startswith("#") and not caption_re.match(stripped) and len(stripped) <= 48):
+                        bridged[idx] = True
+
+            # Find longest contiguous span of bridged table lines
+            best_span: tuple[int, int] | None = None
+            idx = 0
+            while idx < len(bridged):
+                if not bridged[idx]:
+                    idx += 1
+                    continue
+                end = idx
+                real_hits = 0
+                while end < len(bridged) and bridged[end]:
+                    if line_hits[end]:
+                        real_hits += 1
+                    end += 1
+                if real_hits >= 2 and (best_span is None or (end - idx) > (best_span[1] - best_span[0])):
+                    best_span = (idx, end)
+                idx = end
+
+            if best_span is not None:
+                s0, s1 = best_span
+                replacement = ["", *md_tbl.splitlines(), ""]
+                current_lines = [*current_lines[:s0], *replacement, *current_lines[s1:]]
+            else:
+                current_lines.extend(["", *md_tbl.splitlines(), ""])
+
+        joined = "\n".join(current_lines)
+        return re.sub(r"\n{3,}", "\n\n", joined).strip()

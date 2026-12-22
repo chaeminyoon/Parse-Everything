@@ -395,8 +395,15 @@ def reparse_problematic_pages(
                 replacements[number] = retry
                 engine_used = "vision-page"
     # Engine priority 1: Local Table Transformer + batched Cell OCR (Tier 2) when models are configured
+    # (Skip on pure OCR ``source-text`` candidates where page-level native blocks are absent;
+    # ``WorkflowRunner._promote_verified_image_tables`` promotes 2D tables in-place once while keeping OCR prose.)
     tatr_ir_by_page: dict[int, list[dict[str, Any]]] = {}
-    if not replacements and config.image_table_models and config.image_table_inline_recovery:
+    if (
+        not replacements
+        and config.image_table_models
+        and config.image_table_inline_recovery
+        and candidate.parser_name != "source-text"
+    ):
         for page_num in page_numbers:
             tatr_md, tatr_irs = _reparse_page_with_tatr(source.path, page_num, config)
             if tatr_md and tatr_irs:

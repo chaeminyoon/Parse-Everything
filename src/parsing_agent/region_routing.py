@@ -17,7 +17,8 @@ def table_route(native_words, language, english_recognizer):
         return RegionRoute("pdf", "native_words_inside_detection")
     if not language:
         return RegionRoute("structure", "ocr_disabled")
-    if language == "eng" and english_recognizer:
+    langs = {part.strip() for part in str(language).split("+") if part.strip()}
+    if "eng" in langs and "kor" not in langs and english_recognizer:
         return RegionRoute("english_cells", "raster_with_recognizer")
     return RegionRoute("tesseract", "no_native_words_inside_detection")
 

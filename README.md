@@ -103,6 +103,66 @@ A 16-row specification table continues across pages 1 to 5 under a `colspan=5` b
 
 The run still routed this file to `human_review` (`low_table_cell_similarity`, priority `medium`) because `teds_lite` scored `0.691` on the dense multi-line cells.
 
+### Scanned PDFs & Raster Table Images (Zero Text Layer)
+
+When `--image-table-models` is provided, Parse Everything runs local Table Transformer detection and structure recognition plus PP-OCRv5 cell OCR (with optional Apple Vision cell rescue on macOS), replaces flat OCR table lines in place while preserving captions and surrounding prose, and routes English-only pages to the English cell pipeline.
+
+#### Skewed (`+3.5°`) scan of *Attention Is All You Need* (Table 4, p. 10, 200 DPI)
+
+![Skewed +3.5 degree scanned page of Attention Is All You Need Table 4 with reverse-projected cell boxes](docs/examples/scan_attention_skew_bbox.png)
+
+Input PDF has zero embedded text layer. OCR + automatic deskew (`3.6°`) + local TATR + English PP-OCRv5 reverse-projects all 39 cell boxes onto the skewed page and preserves surrounding prose (`GriTS_Top 1.0000`, `GriTS_Con 0.9938`, `True TEDS 0.9954`). On the same scan, `pymupdf4llm` 1.27.2.3 scored `0.0000`.
+
+<details>
+<summary>Verbatim scanned Markdown output and <code>pymupdf4llm</code> comparison</summary>
+
+```markdown
+| Parser | Training | WSJ 23 F1 |
+| --- | --- | --- |
+| Vinvals & Kaiser el al. (2014) [37] | WSJ only, discriminative | 88.3 |
+| lPetrov et al. (2006) [29] | WSJ only, discriminative | 90.4 |
+| Zhu et al. (2013) [40] | WSJ only, discriminative | 90.4 |
+| Dver et al. (2016) [8] | WSJ only, discriminative | 91.7 |
+| Transformer (4 layers) | WSJ only, discriminative | 91.3 |
+| Zhu et al. (2013) [40] | semi-supervised | 91.3 |
+| Huang & Harper (2009)[14] | semi-supervised | 91.3 |
+| McClosky et al. (2006) [26] | semi-supervised | 92.1 |
+| Vinyals & Kaiser el al. (2014) [37] | semi-supervised | 92.1 |
+| Transformer (4 lavers) | semi-supervised | 92.7 |
+| Luong et al. (2015) [23] | multi-task | 93.0 |
+| Dver et al. (2016) [8] | generative | 93.3 |
+```
+
+Same skewed scan parsed by `pymupdf4llm` 1.27.2.3 (rows and numbers merged):
+
+```markdown
+VinyalsTransformer & Kaiser el(4 al.la(2014)ers)  [37] semi-supervised 92.1<br>
+LuongDyer et al. (2015) [23] multi-task 93.092.7<br>
+et al. (2016) [8] generative 93.3<br>
+```
+
+</details>
+
+#### US BLS Table A-1 from raster PNG (`employment.png`, no `--cropped` hint)
+
+![US BLS Table A-1 raster PNG parsed directly with TATR, English PP-OCRv5, and Apple Vision rescue](docs/examples/scan_bls_employment_bbox.png)
+
+Apple Vision + TATR + English PP-OCRv5 preserves captions (`Table A-1.`, `[Numbers in thousands]`), removes dotted-leader OCR noise and unmatched trailing footnote quotes, separates the `TOTAL` banner row from `Civilian noninstitutional population`, and passes deterministic verification (`auto_accept`, `total_score = 0.7458`, `jev = 0.9964`, `text_coverage = 1.0`, `table_preservation = 1.0`, `reading_order = 1.0`):
+
+```markdown
+Table A-1. Employment status of the civilian population by sex and age
+[Numbers in thousands]
+
+| Employment status, sex, and age | Not seasonally adjusted / Dec. 2022 | Not seasonally adjusted / Nov. 2023 | Not seasonally adjusted / Dec. 2023 | Seasonally adjusted / Dec. 2022 | Seasonally adjusted / Aug. 2023 | Seasonally adjusted / Sept. 2023 | Seasonally adjusted / Oct. 2023 | Seasonally adjusted / Nov. 2023 | Seasonally adjusted / Dec. 2023 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| TOTAL |  |  |  |  |  |  |  |  |  |
+| Civilian noninstitutional population | 264,844 | 267,822 | 267,991 | 264,844 | 267,213 | 267,428 | 267,642 | 267,822 | 267,991 |
+| Civilian labor force | 164,224 | 167,977 | 166,661 | 164,998 | 167,840 | 167,897 | 167,723 | 168,127 | 167,451 |
+| Participation rate | 62.0 | 62.7 | 62.2 | 62.3 | 62.8 | 62.8 | 62.7 | 62.8 | 62.5 |
+```
+
+Compared to the PDF ground truth, image mode keeps `TOTAL` on its own banner row (5 rows vs 4 flattened `TOTAL / ...` rows in GT), giving `GriTS_Con = 0.8717`, `True TEDS = 0.7897`, and `37 / 40` aligned exact cells (`10 / 10` headers, `27 / 27` numeric values).
+
 For real US EPA (`.docx`), NASA PACE (`.pptx`), and NOAA (`.xlsx`, `.xml`, `.csv`) outputs, see [`docs/EXAMPLES.md`](docs/EXAMPLES.md).
 
 ## Benchmarks
@@ -119,6 +179,36 @@ Scored with [`benchmarks/independent_metrics.py`](benchmarks/independent_metrics
 | `opendataloader-pdf` | 0.0137 | 0.0184 | 0.5881 | 0.7694 | 280 ms |
 
 Most of the TEDS gap comes from `04_borderless_table.pdf` (1.000 vs 0.860 / 0.821 / 0.000) and `05_multipage_split_table.pdf` (1.000 vs 0.353 / 0.234 / 0.353). These 6 generated PDFs are regression checks, not an estimate of accuracy on arbitrary documents.
+
+### Scanned PDFs & Table Images (6 zero-text-layer cases)
+
+Benchmark script: [`benchmarks/run_scan_image_benchmark.py`](benchmarks/run_scan_image_benchmark.py). Full output: [`benchmarks/results/scan_image_benchmark.json`](benchmarks/results/scan_image_benchmark.json). Scored with decoupled `GriTS_Top` / `GriTS_Con` ([`benchmarks/grits_metrics.py`](benchmarks/grits_metrics.py)) and exact Zhang-Shasha `TEDS` ([`benchmarks/independent_metrics.py`](benchmarks/independent_metrics.py)) using Tesseract OCR + local TATR + PP-OCRv5 + Apple Vision rescue.
+
+Mean scores across the 4 rasterized 200-DPI scanned PDFs:
+
+| Parser | `GriTS_Top` | `GriTS_Con` | Mean TEDS | Mean time |
+| --- | ---: | ---: | ---: | ---: |
+| Parse Everything (`OCR + TATR + PP-OCRv5`) | 1.0000 | 0.9982 | 0.9964 | 4,063 ms |
+| `pymupdf4llm` 1.27.2.3 | 0.4071 | 0.3711 | 0.3723 | 1,656 ms |
+| Parse Everything (`OCR only`) | 0.0000 | 0.0000 | 0.0000 | 1,360 ms |
+| `opendataloader-pdf` 2.7.0 | 0.0000 | 0.0000 | 0.0000 | 520 ms |
+| `markitdown` 0.1.10 | 0.0000 | 0.0000 | 0.0000 | 22 ms |
+
+<details>
+<summary>Per-case scores across all 6 scan and image cases</summary>
+
+| Case | PE (`TATR + PP-OCRv5`) `GriTS_Top` / `GriTS_Con` / `TEDS` | `pymupdf4llm` TEDS | `opendataloader-pdf` TEDS | `markitdown` TEDS | PE (`OCR only`) TEDS |
+| --- | :---: | ---: | ---: | ---: | ---: |
+| `03_bordered_table_scan.pdf` | 1.0000 / 1.0000 / 0.9912 | 0.0000 | 0.0000 | 0.0000 | 0.0000 |
+| `04_borderless_table_scan.pdf` | 1.0000 / 1.0000 / 1.0000 | 0.7433 | 0.0000 | 0.0000 | 0.0000 |
+| `attention_p10_scan.pdf` | 1.0000 / 0.9989 / 0.9992 | 0.7458 | 0.0000 | 0.0000 | 0.0000 |
+| `attention_p10_skew3_5_scan.pdf` | 1.0000 / 0.9938 / 0.9954 | 0.0000 | 0.0000 | 0.0000 | 0.0000 |
+| `employment.png` | 0.8889 / 0.8598 / 0.7805 | n/a | n/a | 0.0000 | 0.0000 |
+| `ports.png` | 1.0000 / 0.9807 / 0.9864 | n/a | n/a | 0.0000 | 0.0000 |
+
+Mean across all 6 cases (4 scanned PDFs + 2 raster PNG crops): Parse Everything (`OCR + TATR + PP-OCRv5`) achieved `GriTS_Top = 0.9815`, `GriTS_Con = 0.9722`, `Mean TEDS = 0.9588` (`3,484 ms` mean); Parse Everything (`OCR only`) and `markitdown` 0.1.10 both scored `0.0000` (`1,285 ms` and `18 ms` mean).
+
+</details>
 
 ### Public PDF corpus (1,000 pages, `allenai/olmOCR-bench`)
 
@@ -158,7 +248,8 @@ CLI:
 ```bash
 uv run parsing-agent path/to/paper.pdf --output-dir outputs/demo
 uv run parsing-agent docs/*.pdf --workers 4 --cache
-uv run --extra mac-ocr parsing-agent scan.png --ocr-lang eng
+uv run --extra mac-ocr parsing-agent scan.png --ocr-languages eng
+uv run --extra image-tables --extra cell-ocr parsing-agent scan.pdf --ocr --ocr-languages eng --image-table-models ~/.cache/parse-everything/tatr
 uv run --extra mac-ocr parsing-agent scan.png --ocr-vlm-base-url http://localhost:8000/v1
 ```
 
@@ -198,6 +289,8 @@ Each run writes:
 | `--ocr` / `--no-ocr` | Force-enable or disable OCR (on by default for images) |
 | `--ocr-provider NAME` | `auto` (default), `apple-vision`, `tesseract`, `surya`, `vlm` |
 | `--ocr-languages LANGS` | Tesseract language packs (e.g. `eng`, `kor+eng`) |
+| `--image-table-models DIR` | Local Table Transformer + PP-OCRv5 directory for 2D scan/image table recovery |
+| `--image-table-ocr-lang LANG` | Optional OCR language override for `image_tables` (defaults to `--ocr-languages`) |
 | `--ocr-vlm-base-url URL` | OpenAI-compatible local VLM endpoint |
 | `--judge-model MODEL` | Optional LLM judge and visual table recovery (`OPENAI_API_KEY`) |
 
@@ -206,6 +299,7 @@ Each run writes:
 ```bash
 uv run --extra dev pytest -q
 uv run python benchmarks/run_four_criteria_eval.py
+uv run python benchmarks/run_scan_image_benchmark.py --ocr-provider tesseract
 uv run python benchmarks/run_production_benchmark.py
 ```
 

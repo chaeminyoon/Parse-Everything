@@ -503,7 +503,7 @@ def analyze(
             langs_split = set((ocr_lang or "").split("+"))
             english = Path(root) / "languages/english"
             korean = Path(root) / "languages/korean"
-            english_ready = ocr_lang == "eng" and (english / "rec.onnx").exists()
+            english_ready = "eng" in langs_split and (english / "rec.onnx").exists()
             korean_ready = "kor" in langs_split and (korean / "rec.onnx").exists()
             cell_vision_ready = english_ready or korean_ready
             if (
@@ -526,6 +526,12 @@ def analyze(
                 )
             else:
                 candidates = [(*r, None) for r in _regions(image, root, cropped)]
+            if not candidates and not cropped and len(doc) == 1 and not native:
+                probe_preds = _predict(image, root, "model")
+                probe_rows = len(_tracks(probe_preds, "table row", 1))
+                probe_cols = len(_tracks(probe_preds, "table column", 0))
+                if probe_rows >= 3 and probe_cols >= 3:
+                    candidates = [("table", 0.75, [0, 0, *image.size], None)]
             for kind, score, box, axes in candidates:
                 if attempted >= max_tables:
                     report["warnings"].append("table_limit")
@@ -599,7 +605,7 @@ def analyze(
 
                     refined = form_grid(axes, x, y)
                     rules = {"rows": True, "columns": True}
-                if geom_enhanced and not rules["columns"]:
+                if geom_enhanced:
                     from parsing_agent.english_cells import reject_false_spans
 
                     refined = reject_false_spans(refined, words)
@@ -609,7 +615,22 @@ def analyze(
                         f"page {index + 1}: insufficient structure"
                     )
                     continue
-                if origin != "pdf" and kor_enhanced:
+                has_hangul_words = any(
+                    "\uac00" <= ch <= "\ud7a3"
+                    for _, _, tok in words
+                    for ch in str(tok)
+                )
+                use_english_cell_ocr = enhanced or (
+                    origin != "pdf"
+                    and english_ready
+                    and not has_hangul_words
+                )
+                use_korean_cell_ocr = (
+                    origin != "pdf"
+                    and kor_enhanced
+                    and not use_english_cell_ocr
+                )
+                if use_korean_cell_ocr:
                     from parsing_agent.cell_ocr import enrich
                     from parsing_agent.english_cells import split_double_rows
 
@@ -627,7 +648,7 @@ def analyze(
                         origin = (
                             "tesseract+ppocr" if origin == "tesseract" else "ppocr"
                         )
-                if enhanced:
+                if use_english_cell_ocr:
                     from parsing_agent.english_cells import enrich as english_ocr
                     from parsing_agent.english_cells import split_double_rows
 
@@ -644,6 +665,27 @@ def analyze(
                         )
                     else:
                         origin = "tesseract+ppocr" if origin == "tesseract" else "ppocr"
+                if origin != "pdf" and ocr_lang:
+                    from parsing_agent.cell_ocr import apple_vision_rescue
+
+                    is_ko_tbl = has_hangul_words or any(
+                        "\uac00" <= ch <= "\ud7a3"
+                        for c_item in table.get("cells", ())
+                        for ch in str(c_item.get("text") or "")
+                    )
+                    if apple_vision_rescue(table, crop, is_korean=is_ko_tbl) > 0:
+                        origin = f"{origin}+vision" if origin != "none" else "vision"
+                if origin != "pdf":
+                    from parsing_agent.cell_ocr import clean_scan_cell_text
+
+                    for c_item in table.get("cells", ()):
+                        raw_txt = str(c_item.get("text") or "")
+                        cleaned_txt = clean_scan_cell_text(
+                            raw_txt,
+                            is_header=bool(c_item.get("header") or c_item.get("row") == 0),
+                        )
+                        if cleaned_txt and cleaned_txt != raw_txt:
+                            c_item["text"] = cleaned_txt
                 if not geom_enhanced and not rules["columns"]:
                     _join_unit_header(table)
                 for cell in table["cells"]:

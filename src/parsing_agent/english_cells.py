@@ -552,22 +552,60 @@ def split_double_rows(table, words):
 
 
 def reject_false_spans(items, words):
-    """Ignore tall predicted merges when separate populated rows contradict them."""
+    """Ignore tall or wide populated merges when separate cells contradict them."""
     from parsing_agent.image_tables import _members, _tracks
 
+    num_re = re.compile(r"[-+−△(]?\d[\d,.]*%?\)?")
     rows = _tracks(items, "table row", 1)
+    cols = _tracks(items, "table column", 0)
+    header_boxes = [b for k, _, b in items if k == "table column header"]
+    if header_boxes:
+        header_bottom = max(b[3] for b in header_boxes)
+    elif rows:
+        header_bottom = rows[0][3]
+    else:
+        header_bottom = 0.0
     valid = []
     for kind, s, b in items:
-        if kind == "table spanning cell" and len(_members(b, rows, 1)) >= 4:
-            lines = {
-                i
-                for i, r in enumerate(rows)
-                if any(
-                    b[0] <= x < b[2] and max(b[1], r[1]) <= y < min(b[3], r[3])
-                    for x, y, _ in words
-                )
-            }
-            if len(lines) >= 4:
-                continue
+        if kind in ("table spanning cell", "table projected row header"):
+            row_members = _members(b, rows, 1)
+            if kind == "table spanning cell" and len(row_members) >= 4:
+                lines = {
+                    i
+                    for i, r in enumerate(rows)
+                    if any(
+                        b[0] <= x < b[2] and max(b[1], r[1]) <= y < min(b[3], r[3])
+                        for x, y, _ in words
+                    )
+                }
+                if len(lines) >= 4:
+                    continue
+            col_members = _members(b, cols, 0)
+            if len(col_members) >= 3 and b[3] > header_bottom + 2:
+                has_wide_numeric_row = False
+                for r_idx in row_members:
+                    r_box = rows[r_idx]
+                    ry0, ry1 = r_box[1], r_box[3]
+                    if ry1 <= ry0:
+                        continue
+                    numeric_cols = set()
+                    for c_idx in col_members:
+                        c_box = cols[c_idx]
+                        cx0 = max(b[0], c_box[0])
+                        cx1 = min(b[2], c_box[2])
+                        if cx1 <= cx0:
+                            continue
+                        if any(
+                            cx0 <= x < cx1
+                            and ry0 <= y < ry1
+                            and num_re.fullmatch(str(tok).strip())
+                            for x, y, tok in words
+                        ):
+                            numeric_cols.add(c_idx)
+                    if len(numeric_cols) >= 3:
+                        has_wide_numeric_row = True
+                        break
+                if has_wide_numeric_row:
+                    continue
         valid.append((kind, s, b))
     return valid
