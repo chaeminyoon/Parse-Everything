@@ -487,10 +487,27 @@ def analyze(
                 (fitz.Rect(w[:4]) * page.rotation_matrix, w[4])
                 for w in page.get_text("words", sort=True)
             ]
+            from parsing_agent.vision_preprocess import (
+                PreprocessMeta,
+                preprocess_scan_image,
+                unrotate_bbox,
+            )
+
+            prep_meta = PreprocessMeta(original_size=image.size)
+            if not native:
+                image, prep_meta = preprocess_scan_image(
+                    image,
+                    remove_red_stamps=True,
+                    deskew=True,
+                )
+            langs_split = set((ocr_lang or "").split("+"))
             english = Path(root) / "languages/english"
+            korean = Path(root) / "languages/korean"
             english_ready = ocr_lang == "eng" and (english / "rec.onnx").exists()
+            korean_ready = "kor" in langs_split and (korean / "rec.onnx").exists()
+            cell_vision_ready = english_ready or korean_ready
             if (
-                english_ready
+                cell_vision_ready
                 and not cropped
                 and (
                     not native
@@ -524,7 +541,9 @@ def analyze(
                         inside.append((u, v, token))
                 route = table_route(inside, ocr_lang, english_ready)
                 enhanced = route.backend == "english_cells"
-                rotated = enhanced and kind == "table rotated"
+                kor_enhanced = not inside and korean_ready
+                geom_enhanced = enhanced or kor_enhanced
+                rotated = geom_enhanced and kind == "table rotated"
                 if kind != "table" and not rotated:
                     report["warnings"].append(
                         f"page {index + 1}: rotated table needs review"
@@ -532,13 +551,13 @@ def analyze(
                     continue
                 pad = round(max(image.size) * 0.01)
                 vertical_pad = pad
-                if enhanced and score and score < 0.8:
+                if geom_enhanced and score and score < 0.8:
                     vertical_pad = pad * (
                         6 if box[2] - box[0] > 3 * (box[3] - box[1]) else 4
                     )
                     pad *= 3
                 elif (
-                    enhanced
+                    geom_enhanced
                     and not rotated
                     and not axes
                     and box[3] - box[1] > image.height * 0.25
@@ -580,7 +599,7 @@ def analyze(
 
                     refined = form_grid(axes, x, y)
                     rules = {"rows": True, "columns": True}
-                if enhanced and not rules["columns"]:
+                if geom_enhanced and not rules["columns"]:
                     from parsing_agent.english_cells import reject_false_spans
 
                     refined = reject_false_spans(refined, words)
@@ -590,26 +609,24 @@ def analyze(
                         f"page {index + 1}: insufficient structure"
                     )
                     continue
-                if (
-                    origin != "pdf"
-                    and ocr_lang
-                    and "kor" in ocr_lang.split("+")
-                    and all(rules.values())
-                ):
-                    folder = Path(root) / "languages/korean"
-                    if (folder / "rec.onnx").exists():
-                        from parsing_agent.cell_ocr import enrich
+                if origin != "pdf" and kor_enhanced:
+                    from parsing_agent.cell_ocr import enrich
+                    from parsing_agent.english_cells import split_double_rows
 
-                        try:
-                            enrich(table, crop, folder)
-                        except Exception as exc:  # noqa: BLE001 - optional native backend
-                            report["warnings"].append(
-                                f"page {index + 1}: cell OCR unavailable ({type(exc).__name__})"
-                            )
-                        else:
-                            origin = (
-                                "tesseract+ppocr" if origin == "tesseract" else "ppocr"
-                            )
+                    if not rules["rows"]:
+                        split_double_rows(table, words)
+                    if not rules["columns"]:
+                        _join_unit_header(table)
+                    try:
+                        enrich(table, crop, korean)
+                    except Exception as exc:  # noqa: BLE001 - optional native backend
+                        report["warnings"].append(
+                            f"page {index + 1}: cell OCR unavailable ({type(exc).__name__})"
+                        )
+                    else:
+                        origin = (
+                            "tesseract+ppocr" if origin == "tesseract" else "ppocr"
+                        )
                 if enhanced:
                     from parsing_agent.english_cells import enrich as english_ocr
                     from parsing_agent.english_cells import split_double_rows
@@ -627,26 +644,49 @@ def analyze(
                         )
                     else:
                         origin = "tesseract+ppocr" if origin == "tesseract" else "ppocr"
-                if not enhanced and not rules["columns"]:
+                if not geom_enhanced and not rules["columns"]:
                     _join_unit_header(table)
                 for cell in table["cells"]:
                     if rotated:
                         l, t, r, b = cell["bbox"]
                         cell["bbox"] = [t, crop.width - r, b, crop.width - l]
                         table["rotation_clockwise"] = 90
-                    cell["bbox"] = [
-                        round((value + (x, y)[i % 2]) / (sx, sy)[i % 2], 2)
+                    px_box = [
+                        value + (x, y)[i % 2]
                         for i, value in enumerate(cell["bbox"])
                     ]
+                    if prep_meta.skew_angle_deg:
+                        px_box = unrotate_bbox(
+                            px_box, prep_meta.skew_angle_deg, prep_meta.original_size
+                        )
+                    cell["bbox"] = [
+                        round(val / (sx, sy)[i % 2], 2)
+                        for i, val in enumerate(px_box)
+                    ]
+                raw_tbox = (
+                    unrotate_bbox(box, prep_meta.skew_angle_deg, prep_meta.original_size)
+                    if prep_meta.skew_angle_deg
+                    else box
+                )
                 table.update(
                     model_shape=raw_shape,
                     pixel_rules=rules,
                     page=index + 1,
-                    bbox=[round(v / (sx, sy)[i % 2], 2) for i, v in enumerate(box)],
+                    bbox=[round(v / (sx, sy)[i % 2], 2) for i, v in enumerate(raw_tbox)],
                     detection_score=score,
                     text_source=origin,
                     route=route.trace(),
                     page_size=[rect.width, rect.height],
+                    **(
+                        {"deskew_degrees": prep_meta.skew_angle_deg}
+                        if prep_meta.skew_angle_deg
+                        else {}
+                    ),
+                    **(
+                        {"red_stamp_pixels_masked": prep_meta.red_stamp_pixels_masked}
+                        if prep_meta.red_stamp_pixels_masked
+                        else {}
+                    ),
                 )
                 report["tables"].append(table)
     return report

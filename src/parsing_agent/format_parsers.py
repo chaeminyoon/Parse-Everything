@@ -38,6 +38,8 @@ from parsing_agent.textutil import normalize_markdown_text, read_text_with_fallb
 
 # Single source of truth for suffix→base-parser routing (used by workflow).
 STRUCTURED_SUFFIX_PARSERS = {
+    ".hwpx": "hwp-structured",
+    ".hwp": "hwp-structured",
     ".docx": "docx-structured",
     ".pptx": "pptx-structured",
     ".xlsx": "xlsx-structured",
@@ -134,6 +136,123 @@ def _docx_is_list_item(paragraph: ElementTree.Element) -> bool:
     return properties is not None and properties.find(f"{_W}numPr") is not None
 
 
+def _blocks_to_ir_elements(blocks: list[tuple], provenance: str) -> tuple[list[dict], str]:
+    import hashlib
+
+    parts: list[str] = []
+    ir_elements: list[dict] = []
+    t_seq = 0
+    for block in blocks:
+        kind = block[0]
+        if kind == "heading":
+            parts.append(f"{'#' * block[1]} {block[2]}")
+            ir_elements.append({"kind": "heading", "page": 1, "bbox": None, "level": block[1], "text": block[2]})
+        elif kind == "para":
+            parts.append(block[1])
+            ir_elements.append({"kind": "text", "page": 1, "bbox": None, "text": block[1]})
+        elif kind == "list":
+            txt = f"- {block[1]}"
+            parts.append(txt)
+            ir_elements.append({"kind": "list", "page": 1, "bbox": None, "text": txt})
+        elif kind == "table":
+            t_seq += 1
+            if len(block) >= 3 and isinstance(block[2], dict):
+                ir_tbl = dict(block[2])
+                parts.append(ir_tbl["text"])
+                ir_elements.append(ir_tbl)
+            else:
+                rendered = rows_to_markdown(block[1])
+                if rendered:
+                    from parsing_agent.table_ir import build_2d_table_structure
+
+                    rows = block[1]
+                    col_cnt = max((len(r) for r in rows), default=0)
+                    st = build_2d_table_structure(rows, [], len(rows), col_cnt, provenance=provenance)
+                    parts.append(rendered)
+                    ir_elements.append(
+                        {
+                            "kind": "table",
+                            "table_id": f"{provenance}-t{t_seq}",
+                            "page": 1,
+                            "pages": [1],
+                            "bbox": None,
+                            "headers": list(rows[0]) if rows else [],
+                            "rows": [list(r) for r in rows[1:]] if len(rows) > 1 else [],
+                            "row_count": len(rows),
+                            "col_count": col_cnt,
+                            "has_spanning_cells": False,
+                            "cells_2d": st["cells_2d"],
+                            "column_paths": st["column_paths"],
+                            "row_paths": st["row_paths"],
+                            "header_paths": st["column_paths"],
+                            "provenance": provenance,
+                            "text": rendered,
+                        }
+                    )
+        elif kind == "marker":
+            parts.append(f"<!-- {block[1]} -->")
+    markdown = normalize_markdown_text("\n\n".join(parts)).strip()
+    return ir_elements, hashlib.sha256(markdown.encode("utf-8")).hexdigest()
+
+
+def _docx_table_2d(table: ElementTree.Element, table_id: str) -> tuple[list[list[str]], dict | None]:
+    """Extract DOCX ``<w:tbl>`` respecting ``<w:gridSpan>`` (colspan) and ``<w:vMerge>`` (rowspan)."""
+    from parsing_agent.hwp_parser import build_2d_table_from_anchored_cells
+
+    # Track active vertical merges by (start_col, colspan) -> index in anchored list
+    active_vmerge: dict[tuple[int, int], int] = {}
+    anchored: list[list] = []  # [row, col, rowspan, colspan, text]
+    has_merge_tag = False
+
+    for r_idx, row in enumerate(table.findall(f"{_W}tr")):
+        c_cursor = 0
+        next_vmerge: dict[tuple[int, int], int] = {}
+        for cell in row.findall(f"{_W}tc"):
+            tc_pr = cell.find(f"{_W}tcPr")
+            cspan = 1
+            vmerge_state: str | None = None  # None | "restart" | "continue"
+            if tc_pr is not None:
+                gs = tc_pr.find(f"{_W}gridSpan")
+                if gs is not None:
+                    raw_gs = gs.get(f"{_W}val") or "1"
+                    if raw_gs.isdigit():
+                        cspan = max(1, int(raw_gs))
+                        if cspan > 1:
+                            has_merge_tag = True
+                vm = tc_pr.find(f"{_W}vMerge")
+                if vm is not None:
+                    has_merge_tag = True
+                    vm_val = (vm.get(f"{_W}val") or "").lower()
+                    vmerge_state = "restart" if vm_val == "restart" else "continue"
+
+            txt = _clean_inline(" ".join(_docx_paragraph_text(p) for p in cell.iter(f"{_W}p")))
+            key = (c_cursor, cspan)
+            if vmerge_state == "continue" and key in active_vmerge:
+                a_idx = active_vmerge[key]
+                anchored[a_idx][2] += 1
+                if txt:
+                    anchored[a_idx][4] = f"{anchored[a_idx][4]} {txt}".strip()
+                next_vmerge[key] = a_idx
+            else:
+                a_idx = len(anchored)
+                anchored.append([r_idx, c_cursor, 1, cspan, txt])
+                if vmerge_state in ("restart", "continue"):
+                    next_vmerge[key] = a_idx
+            c_cursor += cspan
+        active_vmerge = next_vmerge
+
+    if not anchored:
+        return [], None
+    built = build_2d_table_from_anchored_cells(
+        [tuple(a) for a in anchored],  # type: ignore[misc]
+        table_id=table_id,
+        provenance="docx_native",
+    )
+    if built is not None:
+        return built[0], built[1]
+    return _docx_table_rows(table), None
+
+
 def _docx_table_rows(table: ElementTree.Element) -> list[list[str]]:
     rows: list[list[str]] = []
     for row in table.findall(f"{_W}tr"):
@@ -169,9 +288,10 @@ def _docx_blocks(path: Path) -> tuple[list[tuple], dict[str, int]]:
                 blocks.append(("para", text))
                 stats["paragraph_count"] += 1
         elif child.tag == f"{_W}tbl":
-            rows = _docx_table_rows(child)
+            next_tid = f"docx-t{stats['table_count'] + 1}"
+            rows, ir_tbl = _docx_table_2d(child, next_tid)
             if rows:
-                blocks.append(("table", rows))
+                blocks.append(("table", rows, ir_tbl) if ir_tbl is not None else ("table", rows))
                 stats["table_count"] += 1
     return blocks, stats
 
@@ -439,15 +559,17 @@ class DocxParserAdapter(ParserAdapter):
     def parse(self, source: DocumentSource, config: WorkflowConfig) -> list[ParseCandidate]:
         if source.path.suffix.lower() != ".docx":
             return []
-        markdown, _, stats = parse_docx(source.path)
+        blocks, stats = _docx_blocks(source.path)
+        markdown = _render_blocks_markdown(blocks)
         if not markdown.strip():
             return []
+        ir_els, sha = _blocks_to_ir_elements(blocks, "docx")
         return [
             ParseCandidate(
                 parser_name=self.name,
                 content=markdown,
                 format_name=config.output_format,
-                metadata={"media_type": source.media_type, **stats},
+                metadata={"media_type": source.media_type, **stats, "ir_elements": ir_els, "ir_content_sha256": sha},
                 source_path=source.path,
             )
         ]
@@ -614,6 +736,85 @@ def _xlsx_cell_value(cell: ElementTree.Element, shared: list[str]) -> str:
     return _clean_inline(value)
 
 
+def _excel_cell_coord(ref: str) -> tuple[int, int] | None:
+    match = _CELL_REF_RE.match((ref or "").strip().upper())
+    if match is None:
+        return None
+    col = 0
+    for ch in match.group(1):
+        col = col * 26 + (ord(ch) - ord("A") + 1)
+    return int(match.group(2)) - 1, col - 1
+
+
+def _xlsx_sheet_2d(
+    root: ElementTree.Element,
+    shared: list[str],
+    table_id: str,
+) -> tuple[list[list[str]], dict | None]:
+    from parsing_agent.hwp_parser import build_2d_table_from_anchored_cells
+
+    merges: dict[tuple[int, int], tuple[int, int]] = {}
+    covered: set[tuple[int, int]] = set()
+    for mc in root.iter(f"{_S}mergeCell"):
+        ref = mc.get("ref") or ""
+        if ":" not in ref:
+            continue
+        a_str, b_str = ref.split(":", 1)
+        ca, cb = _excel_cell_coord(a_str), _excel_cell_coord(b_str)
+        if ca is None or cb is None:
+            continue
+        r0, c0 = min(ca[0], cb[0]), min(ca[1], cb[1])
+        r1, c1 = max(ca[0], cb[0]), max(ca[1], cb[1])
+        merges[(r0, c0)] = (r1 - r0 + 1, c1 - c0 + 1)
+        for rr in range(r0, r1 + 1):
+            for cc in range(c0, c1 + 1):
+                if (rr, cc) != (r0, c0):
+                    covered.add((rr, cc))
+
+    if not merges:
+        rows = _xlsx_sheet_rows(root, shared)
+        return rows, None
+
+    cell_values: dict[tuple[int, int], str] = {}
+    max_r = 0
+    max_c = 0
+    for row_idx_fallback, row in enumerate(root.iter(f"{_S}row")):
+        r_num = int(row.get("r") or (row_idx_fallback + 1)) - 1
+        c_next = 0
+        for cell in row.findall(f"{_S}c"):
+            coord = _excel_cell_coord(cell.get("r") or "")
+            r_cur, c_cur = coord if coord is not None else (r_num, c_next)
+            val = _xlsx_cell_value(cell, shared)
+            if val or (r_cur, c_cur) in merges:
+                cell_values[(r_cur, c_cur)] = val
+                rs, cs = merges.get((r_cur, c_cur), (1, 1))
+                max_r = max(max_r, r_cur + rs)
+                max_c = max(max_c, c_cur + cs)
+            c_next = c_cur + 1
+
+    if max_r == 0 or max_c == 0:
+        return [], None
+
+    # Trim leading completely empty rows
+    non_empty_rows = [
+        r for r in range(max_r)
+        if any(cell_values.get((r, c), "") for c in range(max_c)) or any(mr == r for mr, _ in merges)
+    ]
+    r_offset = min(non_empty_rows) if non_empty_rows else 0
+    anchored: list[tuple[int, int, int, int, str]] = []
+    for r in range(r_offset, max_r):
+        for c in range(max_c):
+            if (r, c) in covered:
+                continue
+            rs, cs = merges.get((r, c), (1, 1))
+            anchored.append((r - r_offset, c, rs, cs, cell_values.get((r, c), "")))
+
+    built = build_2d_table_from_anchored_cells(anchored, table_id=table_id, provenance="xlsx_native")
+    if built is not None:
+        return built[0], built[1]
+    return _xlsx_sheet_rows(root, shared), None
+
+
 def _xlsx_sheet_rows(root: ElementTree.Element, shared: list[str]) -> list[list[str]]:
     rows: list[list[str]] = []
     for row in root.iter(f"{_S}row"):
@@ -648,11 +849,12 @@ def _xlsx_blocks(path: Path) -> tuple[list[tuple], dict[str, int]]:
             member = target if target.startswith("xl/") else f"xl/{target.lstrip('/')}"
             if member not in archive.namelist():
                 continue
-            rows = _xlsx_sheet_rows(ElementTree.fromstring(archive.read(member)), shared)
+            sheet_xml = ElementTree.fromstring(archive.read(member))
             stats["sheet_count"] += 1
+            rows, ir_tbl = _xlsx_sheet_2d(sheet_xml, shared, f"xlsx-s{stats['sheet_count']}")
             blocks.append(("heading", 2, sheet.get("name") or f"Sheet{stats['sheet_count']}"))
             if rows:
-                blocks.append(("table", rows))
+                blocks.append(("table", rows, ir_tbl) if ir_tbl is not None else ("table", rows))
                 stats["table_count"] += 1
     return blocks, stats
 
@@ -815,15 +1017,17 @@ class XlsxParserAdapter(ParserAdapter):
     def parse(self, source: DocumentSource, config: WorkflowConfig) -> list[ParseCandidate]:
         if source.path.suffix.lower() != ".xlsx":
             return []
-        markdown, _, stats = parse_xlsx(source.path)
+        blocks, stats = _xlsx_blocks(source.path)
+        markdown = _render_blocks_markdown(blocks)
         if not markdown.strip():
             return []
+        ir_els, sha = _blocks_to_ir_elements(blocks, "xlsx")
         return [
             ParseCandidate(
                 parser_name=self.name,
                 content=markdown,
                 format_name=config.output_format,
-                metadata={"media_type": source.media_type, **stats},
+                metadata={"media_type": source.media_type, **stats, "ir_elements": ir_els, "ir_content_sha256": sha},
                 source_path=source.path,
             )
         ]
@@ -835,15 +1039,17 @@ class OdtParserAdapter(ParserAdapter):
     def parse(self, source: DocumentSource, config: WorkflowConfig) -> list[ParseCandidate]:
         if source.path.suffix.lower() != ".odt":
             return []
-        markdown, _, stats = parse_odt(source.path)
+        blocks, stats = _odt_blocks(source.path)
+        markdown = _render_blocks_markdown(blocks)
         if not markdown.strip():
             return []
+        ir_els, sha = _blocks_to_ir_elements(blocks, "odt")
         return [
             ParseCandidate(
                 parser_name=self.name,
                 content=markdown,
                 format_name=config.output_format,
-                metadata={"media_type": source.media_type, **stats},
+                metadata={"media_type": source.media_type, **stats, "ir_elements": ir_els, "ir_content_sha256": sha},
                 source_path=source.path,
             )
         ]

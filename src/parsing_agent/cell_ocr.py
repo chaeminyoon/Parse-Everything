@@ -181,21 +181,64 @@ def _ordinal(text):
     return re.sub(r"^\|[1I|]{0,2}(?=\.\s*[가-힣])", lambda m: "I" * len(m[0]), text)
 
 
-def enrich(table, image, folder):
-    """Run on image-only cells. Preserve both engines' evidence for review."""
+def _wrapped_korean_lines(z):
+    """Split multi-line cell crops into 2..6 horizontal baseline strips."""
     import numpy as np
+
+    if z.shape[0] < 16 or z.shape[1] < 10:
+        return []
+    ink = z < min(188, float(np.median(z)) - 40)
+    active = np.flatnonzero(ink.sum(1) >= 2)
+    if not active.size:
+        return []
+    splits = np.where(np.diff(active) > 3)[0] + 1
+    bands = [(int(g[0]), int(g[-1])) for g in np.split(active, splits) if g.size]
+    if not 2 <= len(bands) <= 6:
+        return []
+    heights = [b - a + 1 for a, b in bands]
+    if min(heights) < 6 or max(heights) > 2.4 * min(heights):
+        return []
+    strips = []
+    for a, b in bands:
+        xs = np.flatnonzero(ink[a : b + 1].any(0))
+        if not xs.size or xs[-1] - xs[0] < max(4, (b - a) // 2):
+            return []
+        strips.append(z[a : b + 1, xs[0] : xs[-1] + 1])
+    return strips
+
+
+def enrich(table, image, folder):
+    """Run on image-only cells (ruled, booktabs, or borderless). Preserve both engines' evidence."""
+    import numpy as np
+    from parsing_agent.vision_preprocess import normalize_spaced_hangul_label
 
     model, dictionary = _session(folder)
     pixels = np.asarray(image.convert("L"))
+    h_img, w_img = pixels.shape[:2]
     cell_regions = []
+    multiline_candidates: dict[int, list] = {}
+    line_budget = 64
     for cell in table["cells"]:
         x, y, r, b = map(round, cell["bbox"])
-        z = pixels[y + 3 : b - 2, x + 3 : r - 2]
+        x0, y0 = max(0, x + 2), max(0, y + 2)
+        x1, y1 = min(w_img, r - 1), min(h_img, b - 1)
+        if x1 - x0 < 5 or y1 - y0 < 4:
+            continue
+        z = pixels[y0:y1, x0:x1]
+        # Dark shaded header support (white/light text on dark cell background)
+        if z.size and float(np.median(z)) < 126.0:
+            z = 255 - z
         yy, xx = np.where(z < 190)
         if len(xx) < 5 or yy.max() - yy.min() < 3:
             continue
         region = z[yy.min() : yy.max() + 1, xx.min() : xx.max() + 1]
+        idx_cur = len(cell_regions)
         cell_regions.append((cell, region))
+        if line_budget > 0 and not cell.get("split_from_baselines"):
+            strips = _wrapped_korean_lines(z)
+            if strips and len(strips) <= line_budget:
+                multiline_candidates[idx_cur] = strips
+                line_budget -= len(strips)
 
     first_pass = _read_batch([(reg, 5) for _, reg in cell_regions], model, dictionary)
     retry_indices: list[int] = []
@@ -215,19 +258,41 @@ def enrich(table, image, folder):
     retry_pass = _read_batch([(cell_regions[i][1], 3) for i in retry_indices], model, dictionary)
     retry_map = dict(zip(retry_indices, retry_pass, strict=True))
 
+    # Batch multi-line strip recognition for wrapped cells
+    flat_strips = []
+    strip_owners: list[tuple[int, int]] = []
+    for c_idx, strips in multiline_candidates.items():
+        start_k = len(flat_strips)
+        flat_strips.extend((s, 3) for s in strips)
+        strip_owners.append((c_idx, len(strips)))
+    strip_preds = _read_batch(flat_strips, model, dictionary) if flat_strips else []
+    multiline_map: dict[int, tuple[str, float, list[tuple[str, float]]]] = {}
+    cursor = 0
+    for c_idx, cnt in strip_owners:
+        reads = strip_preds[cursor : cursor + cnt]
+        cursor += cnt
+        if reads and all(t.strip() and sc >= 0.86 for t, sc in reads):
+            joined_txt = " ".join(t.strip() for t, _ in reads)
+            mean_sc = sum(sc for _, sc in reads) / len(reads)
+            multiline_map[c_idx] = (joined_txt, mean_sc, reads)
+
     updates = []
     for idx, ((cell, _), first_pred) in enumerate(zip(cell_regions, first_pass, strict=True)):
         alternatives = [first_pred]
         if idx in retry_map:
             alternatives.append(retry_map[idx])
-        updates.append((cell, alternatives))
+        if idx in multiline_map:
+            m_txt, m_sc, _ = multiline_map[idx]
+            if not re.search(r"\d", m_txt + str(cell.get("text") or "")) or m_sc >= 0.93:
+                alternatives.append((m_txt, m_sc))
+        updates.append((idx, cell, alternatives))
     headers = [
-        max(opts, key=lambda pair: pair[1])[0] for c, opts in updates if c["row"] == 0
+        max(opts, key=lambda pair: pair[1])[0] for _, c, opts in updates if c["row"] == 0
     ]
     financial = period_header(headers)
     amount_columns = set()
     if financial:
-        for cell, options in updates:
+        for _, cell, options in updates:
             if cell["row"] == 0 and re.fullmatch(
                 r"제\d+(?:\([당전]\))?기(?:말)?",
                 compact(max(options, key=lambda p: p[1])[0]),
@@ -235,7 +300,7 @@ def enrich(table, image, folder):
                 amount_columns.update(
                     range(cell["column"], cell["column"] + cell["colspan"])
                 )
-    for cell, options in updates:
+    for idx, cell, options in updates:
         original = cell["text"]
         value, source = _choose(
             original, options, cell["column"] in amount_columns and cell["row"] > 0
@@ -247,11 +312,18 @@ def enrich(table, image, folder):
             and _ordinal(value) != value
         ):
             value, source = _ordinal(value), "ordinal"
+        if (cell["row"] == 0 or cell["column"] == 0) and value:
+            norm_lbl = normalize_spaced_hangul_label(value)
+            if norm_lbl != value:
+                value = norm_lbl
         cell["ocr"] = {
             "original": original,
             "alternatives": options,
             "selection": source,
         }
+        if idx in multiline_map and value == multiline_map[idx][0]:
+            cell["ocr"]["lines"] = multiline_map[idx][2]
+            cell["ocr"]["selection"] = "lines"
         cell["text"] = value
     table["cell_recognizer"] = {
         "repo": REPO,

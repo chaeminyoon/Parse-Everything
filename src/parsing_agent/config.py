@@ -294,3 +294,36 @@ class WorkflowConfig:
     region_vision: bool = False
     region_ocr: bool = False
     region_ocr_limit: int = 8
+    scan_preprocess_enabled: bool = field(
+        default_factory=lambda: _env_flag("PARSING_AGENT_SCAN_PREPROCESS_ENABLED", True)
+    )
+    jev_enabled: bool = field(
+        default_factory=lambda: _env_flag("PARSING_AGENT_JEV_ENABLED", True)
+    )
+    jev_provider: str = field(
+        default_factory=lambda: os.getenv("PARSING_AGENT_JEV_PROVIDER", "calibrated-local")
+    )
+    jev_base_url: str | None = field(
+        default_factory=lambda: os.getenv("PARSING_AGENT_JEV_BASE_URL") or None
+    )
+    jev_api_key: str | None = field(
+        default_factory=lambda: os.getenv("PARSING_AGENT_JEV_API_KEY") or None
+    )
+    jev_model: str = field(
+        default_factory=lambda: os.getenv("PARSING_AGENT_JEV_MODEL", "MiniCPM-OCR-Jev")
+    )
+    jev_accept_threshold: float = field(
+        default_factory=lambda: float(os.getenv("PARSING_AGENT_JEV_ACCEPT_THRESHOLD", "0.88"))
+    )
+    jev_repair_threshold: float = field(
+        default_factory=lambda: float(os.getenv("PARSING_AGENT_JEV_REPAIR_THRESHOLD", "0.55"))
+    )
+    jev_weights_path: str | None = field(
+        default_factory=lambda: os.getenv("PARSING_AGENT_JEV_WEIGHTS_PATH") or None
+    )
+    jev_max_crops: int = field(
+        default_factory=lambda: int(os.getenv("PARSING_AGENT_JEV_MAX_CROPS", "4"))
+    )
+    jev_timeout_seconds: float = field(
+        default_factory=lambda: float(os.getenv("PARSING_AGENT_JEV_TIMEOUT_SECONDS", "6.0"))
+    )
