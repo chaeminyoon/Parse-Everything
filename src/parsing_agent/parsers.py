@@ -44,6 +44,7 @@ from parsing_agent.format_parsers import (
     XlsxParserAdapter,
     XmlParserAdapter,
 )
+from parsing_agent.hwp_parser import HwpParserAdapter
 from parsing_agent.contact_structure import restore_links
 from parsing_agent.interfaces import ParserAdapter
 from parsing_agent.models import DocumentSource, ParseCandidate
@@ -1667,7 +1668,11 @@ class FastPdfParserAdapter(ParserAdapter):
             table_rows_for_dedupe: list[list[list[object]]] = []
             page_table_index = 0
 
-            from parsing_agent.panel_layout import recover_panel, split_unit
+            from parsing_agent.panel_layout import (
+                normalize_box_form_rows,
+                recover_panel,
+                split_unit,
+            )
 
             ocr_regions = source.ocr_regions.get(page_index, [])
             page_blocks = corrected_blocks(ctx.page_blocks[page_index - 1], ocr_regions)
@@ -1711,6 +1716,11 @@ class FastPdfParserAdapter(ParserAdapter):
                 )
                 if not normalized_rows:
                     continue
+                box_form_rows = normalize_box_form_rows(normalized_rows)
+                is_box_form = box_form_rows is not None
+                if is_box_form:
+                    normalized_rows = box_form_rows
+                    header_paths = [[h] for h in normalized_rows[0]]
                 links = []
                 if (
                     config.period_model
@@ -1720,11 +1730,11 @@ class FastPdfParserAdapter(ParserAdapter):
                         cached_tbl, normalized_rows
                     )
                 structure_2d = build_2d_table_structure(
-                    cached_tbl.rows,
-                    cached_tbl.cells,
-                    cached_tbl.row_count,
-                    cached_tbl.col_count,
-                    provenance="vector_ruled",
+                    normalized_rows if is_box_form else cached_tbl.rows,
+                    [] if is_box_form else cached_tbl.cells,
+                    len(normalized_rows) if is_box_form else cached_tbl.row_count,
+                    len(normalized_rows[0]) if is_box_form else cached_tbl.col_count,
+                    provenance="box_form" if is_box_form else "vector_ruled",
                 )
                 col_cnt = max((len(r) for r in normalized_rows), default=cached_tbl.col_count)
                 table_rects.append(rect)
@@ -2216,6 +2226,7 @@ def build_default_parser_registry() -> ParserRegistry:
             OpenDataLoaderPdfParserAdapter(),
             LocalTextParserAdapter(),
             ExtractedSourceTextParserAdapter(),
+            HwpParserAdapter(),
             DocxParserAdapter(),
             PptxParserAdapter(),
             XlsxParserAdapter(),

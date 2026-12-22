@@ -198,3 +198,61 @@ def split_unit(rows, blocks, box):
     if len(captions) != 1:
         return None
     return captions[0], [[rows[0][0], *[x[0] for x in headers]], *rows[1:]]
+
+
+_FORM_VALUE_NUM_RE = re.compile(
+    r"^(?:[$₩€£]?\s*[+-]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?%?|\d{2,4}[-./]\d{1,2}[-./]\d{1,2}|\d{6}-\d{7}|\d{2,3}-\d{3,4}-\d{4})$"
+)
+_FORM_LABEL_TEXT_RE = re.compile(r"[가-힣A-Za-z]{2,}")
+
+
+def normalize_box_form_rows(rows: list[list[str]]) -> list[list[str]] | None:
+    """Detect dense key-value box forms where row 0 already holds ``Label | Value`` data pairs.
+
+    In tax/permit forms (e.g. ``| 신청인 | 홍길동 | 허가면적 | 1,250 |`` or ``| 1a. Gross income | 84,500 | 1b. Tax | 9,200 |``),
+    putting numeric values in the Markdown header row breaks ``header_numeric_binding`` and corrupts
+    2D KV extraction. Prepending a clean ``항목 / 값`` (or ``Field / Value``) header preserves every row as data.
+    """
+    if not rows or len(rows) < 2:
+        return None
+    col_cnt = len(rows[0])
+    if col_cnt < 2 or col_cnt > 8 or col_cnt % 2 != 0:
+        return None
+    if any(len(r) != col_cnt for r in rows):
+        return None
+
+    first = [str(c or "").strip() for c in rows[0]]
+    even_labels = [first[c] for c in range(0, col_cnt, 2)]
+    odd_values = [first[c] for c in range(1, col_cnt, 2)]
+
+    # Row 0 must have text labels in even slots AND at least one standalone numeric/date/ID value in odd slots
+    if not all(lbl and _FORM_LABEL_TEXT_RE.search(lbl) and not _FORM_VALUE_NUM_RE.match(lbl) for lbl in even_labels):
+        return None
+    if not any(_FORM_VALUE_NUM_RE.match(val) for val in odd_values if val):
+        return None
+
+    # Confirm subsequent rows also follow Label | Value pairing (even slots predominantly non-numeric labels)
+    even_non_num = 0
+    even_total = 0
+    for r in rows[1:]:
+        for c in range(0, col_cnt, 2):
+            v = str(r[c] or "").strip()
+            if v:
+                even_total += 1
+                if not _FORM_VALUE_NUM_RE.match(v):
+                    even_non_num += 1
+    if even_total == 0 or (even_non_num / even_total) < 0.75:
+        return None
+
+    has_korean = any(re.search(r"[가-힣]", cell) for r in rows for cell in r if cell)
+    pair_cnt = col_cnt // 2
+    if pair_cnt == 1:
+        synth_header = ["항목", "내용"] if has_korean else ["Field", "Value"]
+    else:
+        synth_header = [
+            (f"항목 {i}" if k == 0 else f"내용 {i}") if has_korean else (f"Field {i}" if k == 0 else f"Value {i}")
+            for i in range(1, pair_cnt + 1)
+            for k in (0, 1)
+        ]
+    return [synth_header, *rows]
+

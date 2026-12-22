@@ -663,6 +663,30 @@ def _scan_render_settings(page):
     return scale, 6
 
 
+def _apply_scan_preprocess_file(img_path: Path, config: WorkflowConfig) -> dict[str, Any]:
+    if not getattr(config, "scan_preprocess_enabled", True):
+        return {}
+    try:
+        from PIL import Image
+        from parsing_agent.vision_preprocess import preprocess_scan_image
+
+        with Image.open(img_path) as im:
+            cleaned, meta = preprocess_scan_image(
+                im,
+                remove_red_stamps=True,
+                deskew=True,
+            )
+            if meta.skew_angle_deg or meta.red_stamp_pixels_masked:
+                cleaned.save(img_path)
+                return {
+                    "deskew_degrees": meta.skew_angle_deg,
+                    "red_stamp_pixels_masked": meta.red_stamp_pixels_masked,
+                }
+    except Exception:
+        return {}
+    return {}
+
+
 def _read_scan(path, mode, command, languages, timeout):
     """Keep one time budget per page, including the optional single-block retry."""
     start = monotonic()
@@ -751,6 +775,7 @@ def run_tesseract_ocr(
                             ).save(str(img_path))
                             rendered_pages.append((idx + 1, img_path, mode))
                 for p_no, img_path, mode in rendered_pages:
+                    _apply_scan_preprocess_file(img_path, config)
                     st, selected = _read_scan(
                         img_path,
                         mode,
@@ -852,6 +877,15 @@ def run_tesseract_ocr(
                             )
                     except Exception:
                         target_image = input_path
+
+                if getattr(config, "scan_preprocess_enabled", True):
+                    if target_image == input_path:
+                        prep_copy = Path(tmp_dir) / f"prep_{input_path.name}"
+                        shutil.copyfile(input_path, prep_copy)
+                        if _apply_scan_preprocess_file(prep_copy, config):
+                            target_image = prep_copy
+                    else:
+                        _apply_scan_preprocess_file(target_image, config)
 
                 tsv_stats = _run_tesseract_tsv(
                     target_image,

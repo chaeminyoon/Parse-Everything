@@ -429,7 +429,9 @@ class WorkflowRunner:
                         check.numeric_retention,
                     )
                     comparisons[parser_name] = list(rank)
-                    if candidate is None or rank > best_rank:
+                    if candidate is None:
+                        candidate, best_rank = selected, rank
+                    elif rank > best_rank and float(metrics.total_score) >= float(best_rank[2]) - 0.04:
                         candidate, best_rank = selected, rank
                     if parser_name == chain[0]:
                         if adaptive and (check.auto_processable or (
@@ -1066,6 +1068,83 @@ class WorkflowRunner:
                         )
                         page_reparse_report["rolled_back"] = True
 
+        # Stage 1 & Stage 2: System-One Jev Decision Gate + Targeted Crop VLM Escalation
+        jev_report: dict[str, object] = {"applied": False}
+        if getattr(self._config, "jev_enabled", True):
+            from parsing_agent.jev_router import JevDecisionAdapter, apply_jev_rescue_to_hitl
+
+            jev_adapter = JevDecisionAdapter(self._config)
+            jev_verdict = jev_adapter.evaluate(
+                materialized_source,
+                candidate,
+                metrics,
+                hitl_decision,
+            )
+            if (
+                not hitl_decision.auto_processable
+                and jev_verdict.action == "repair_crop"
+                and jev_verdict.repair_targets
+                and self._visual_table_recoverer is not None
+                and is_pdf_source(materialized_source)
+                and materialized_source.path.exists()
+            ):
+                from parsing_agent.models import RepairTarget
+
+                crop_targets = [
+                    RepairTarget(
+                        target_kind="table",
+                        issue_type="jev_crop_escalation",
+                        route_name="visual_table_recovery",
+                        description=f"Jev crop score {t['jev_score']} below threshold",
+                        page_number=int(t["page"]) if isinstance(t.get("page"), int) else 1,
+                        bbox=tuple(float(v) for v in t["bbox"]),
+                    )
+                    for t in jev_verdict.repair_targets
+                    if isinstance(t.get("bbox"), (list, tuple)) and len(t["bbox"]) == 4
+                ]
+                if crop_targets:
+                    try:
+                        v_cand, v_actions, _ = self._visual_table_recoverer.recover(
+                            materialized_source,
+                            candidate,
+                            metrics,
+                            crop_targets,
+                        )
+                    except Exception:
+                        v_cand, v_actions = None, []
+                    if v_cand is not None and v_cand.content != candidate.content:
+                        v_cand = synchronize(v_cand, candidate.revision)
+                        v_metrics = self._evaluator.evaluate(materialized_source, v_cand)
+                        v_gate = self._quality_gate_failures(v_metrics)
+                        v_hitl = evaluate_verification_and_hitl_decision(
+                            materialized_source,
+                            v_cand,
+                            v_metrics,
+                            self._config,
+                            quality_gate_failures=v_gate,
+                            rollback_events=rollback_events,
+                        )
+                        if (
+                            v_hitl.numeric_retention >= hitl_decision.numeric_retention - 0.02
+                            and v_metrics.total_score >= metrics.total_score - 0.01
+                            and len(v_hitl.review_reasons) <= len(hitl_decision.review_reasons)
+                        ):
+                            candidate = v_cand
+                            metrics = v_metrics
+                            gate_failures = v_gate
+                            hitl_decision = v_hitl
+                            repairs.extend(v_actions)
+                            jev_verdict = jev_adapter.evaluate(
+                                materialized_source,
+                                candidate,
+                                metrics,
+                                hitl_decision,
+                            )
+
+            if not hitl_decision.auto_processable and jev_verdict.action == "auto_accept":
+                hitl_decision = apply_jev_rescue_to_hitl(hitl_decision, jev_verdict)
+            jev_report = jev_verdict.to_dict()
+
         candidate = synchronize(candidate)
         summary = self._build_document_summary(
             state["source"], candidate.revision.render()
@@ -1087,6 +1166,7 @@ class WorkflowRunner:
                 "verification": hitl_decision.to_verification_dict(),
                 "human_review_decision": hitl_decision.to_decision_dict(),
                 "page_reparse": page_reparse_report,
+                "jev_decision": jev_report,
                 "monitoring": {
                     "judge_grounding_pages": []
                     if metrics.judge_result is None

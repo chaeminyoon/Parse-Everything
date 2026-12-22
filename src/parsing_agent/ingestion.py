@@ -45,6 +45,10 @@ def extract_text_from_pdf(path: Path) -> tuple[str, int]:
 def extract_source_text(path: Path, media_type: str) -> tuple[str | None, int | None]:
     suffix = path.suffix.lower()
     # 바이너리 오피스 포맷: 평가/요약이 쓰는 extracted_text를 평문으로 채운다.
+    if suffix in (".hwpx", ".hwp"):
+        from parsing_agent.hwp_parser import extract_hwp_text
+
+        return extract_hwp_text(path), None
     if suffix == ".docx":
         return extract_docx_text(path), None
     if suffix == ".pptx":
