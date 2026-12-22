@@ -2024,10 +2024,19 @@ class WorkflowRunner:
             re.IGNORECASE,
         )
         token_re = re.compile(r"[0-9A-Za-z\uac00-\ud7a3]+")
+        ocr_confusable_map = str.maketrans({"i": "1", "l": "1", "o": "0"})
+
+        def _ocr_norm(text: str) -> str:
+            return re.sub(r"[^0-9a-z\uac00-\ud7a3]+", "", text.lower()).translate(
+                ocr_confusable_map
+            )
 
         current_lines = body.splitlines()
         for md_tbl, ir_tbl in zip(md_tables, ir_tables):
             tbl_tokens: set[str] = set()
+            header_compact_norm = "".join(
+                _ocr_norm(str(h)) for h in (ir_tbl.get("headers") or [])
+            )
             for row in [ir_tbl.get("headers") or [], *(ir_tbl.get("rows") or [])]:
                 if not isinstance(row, (list, tuple)):
                     continue
@@ -2079,6 +2088,34 @@ class WorkflowRunner:
 
             if best_span is not None:
                 s0, s1 = best_span
+                absorbed = 0
+                while s0 > 0 and absorbed < 2 and header_compact_norm:
+                    prev = current_lines[s0 - 1].strip()
+                    if (
+                        not prev
+                        or prev.startswith(("#", "|", "!["))
+                        or caption_re.match(prev)
+                    ):
+                        break
+                    prev_toks = [
+                        t
+                        for t in token_re.findall(prev.lower())
+                        if len(t) >= 2 or t.isdigit()
+                    ]
+                    if not prev_toks or len(prev_toks) > 20:
+                        break
+                    fuzzy_hits = sum(
+                        1
+                        for t in prev_toks
+                        if (tn := _ocr_norm(t))
+                        and len(tn) >= 2
+                        and tn in header_compact_norm
+                    )
+                    if fuzzy_hits / len(prev_toks) >= 0.55:
+                        s0 -= 1
+                        absorbed += 1
+                    else:
+                        break
                 replacement = ["", *md_tbl.splitlines(), ""]
                 current_lines = [*current_lines[:s0], *replacement, *current_lines[s1:]]
             else:

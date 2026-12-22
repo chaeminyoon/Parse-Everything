@@ -109,6 +109,7 @@ def test_workflow_scanned_pdf_promotes_tatr_table_in_place_without_duplicating_f
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    from parsing_agent import ingestion as ingestion_mod
     from parsing_agent import ocr as ocr_mod
     from parsing_agent.ocr import OcrResult
 
@@ -137,10 +138,11 @@ def test_workflow_scanned_pdf_promotes_tatr_table_in_place_without_duplicating_f
         "Our results in Table 4 show strong generalization."
     )
 
-    monkeypatch.setattr(
-        ocr_mod,
-        "run_ocr",
-        lambda **kw: OcrResult(
+    ocr_calls: list[dict[str, object]] = []
+
+    def fake_run_ocr(**kw):
+        ocr_calls.append(kw)
+        return OcrResult(
             applied=True,
             provider="tesseract",
             text=flat_ocr_text,
@@ -151,8 +153,10 @@ def test_workflow_scanned_pdf_promotes_tatr_table_in_place_without_duplicating_f
                 "ocr_low_confidence_word_ratio": 0.02,
                 "ocr_word_count": 32,
             },
-        ),
-    )
+        )
+
+    monkeypatch.setattr(ocr_mod, "run_ocr", fake_run_ocr)
+    monkeypatch.setattr(ingestion_mod, "run_ocr", fake_run_ocr)
 
     captured_langs: list[str | None] = []
 
@@ -201,6 +205,7 @@ def test_workflow_scanned_pdf_promotes_tatr_table_in_place_without_duplicating_f
     )
     res, artifacts = WorkflowRunner(cfg).run(scan_pdf, tmp_path / "out")
 
+    assert len(ocr_calls) >= 1
     assert captured_langs == ["eng"]
     md = res.best_candidate.content
     # Caption above and prose below preserved in reading order
