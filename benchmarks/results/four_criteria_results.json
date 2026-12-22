@@ -1,18 +1,18 @@
 {
   "gt_6_pdfs": {
     "Legacy (opendataloader-pdf)": {
-      "total_seconds": 2.052,
-      "median_ms": 327.3,
-      "mean_cer": 0.0016,
-      "mean_wer": 0.0061,
+      "total_seconds": 2.314,
+      "median_ms": 378.8,
+      "mean_cer": 0.0,
+      "mean_wer": 0.0,
       "mean_teds": 1.0,
       "mean_heading_f1": 0.7694,
       "auto_accept_rate_pct": 100.0,
-      "mean_consistency": 1.0
+      "mean_consistency": 0.9978
     },
     "Optimized (fast-pdf)": {
-      "total_seconds": 0.097,
-      "median_ms": 15.1,
+      "total_seconds": 0.106,
+      "median_ms": 16.6,
       "mean_cer": 0.0,
       "mean_wer": 0.0,
       "mean_teds": 1.0,
@@ -21,15 +21,15 @@
       "mean_consistency": 0.9978
     }
   },
-  "batch_7_pdfs_parallel_seconds": 0.211,
+  "batch_7_pdfs_parallel_seconds": 0.21,
   "batch_7_pdfs_auto_accept": 7,
   "stress_100p_pdf": {
-    "pre_optimization_baseline_seconds": 10.471,
-    "legacy_with_pdf_context_seconds": 1.819,
+    "historical_baseline_seconds": 10.471,
+    "legacy_with_pdf_context_seconds": 2.184,
     "legacy_score": 0.933,
-    "optimized_fast_pdf_seconds": 0.302,
+    "optimized_fast_pdf_seconds": 0.39,
     "optimized_score": 0.943,
-    "speedup_vs_original_baseline_x": 34.67
+    "speedup_vs_historical_baseline_x": 26.85
   },
   "structural_edge_cases": {
     "multicolumn_reading_order_preserved": true,
@@ -41,8 +41,8 @@
     "dredging_plan_human_overall_out_of_5": 5,
     "dredging_plan_auto_score": 1.0,
     "dredging_plan_auto_decision": "auto_accept",
-    "golden_pilot_10docs_spearman_total_score": 0.69,
-    "golden_pilot_10docs_spearman_llm_judge": 0.73,
+    "historical_golden_pilot_10docs_spearman_total_score": 0.69,
+    "historical_golden_pilot_10docs_spearman_llm_judge": 0.73,
     "golden_labeled_docs_available": 16
   },
   "false_positive_reduction": {

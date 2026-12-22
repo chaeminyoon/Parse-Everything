@@ -1259,7 +1259,15 @@ class DeterministicEvaluator(CandidateEvaluator):
             and not _is_pdf_source(source)
             and source.path.suffix.lower() in STRUCTURED_SUFFIX_PARSERS
         )
-        if _is_pdf_source(source):
+        promoted_scan_table = (
+            candidate.parser_name == "source-text"
+            and int(candidate.metadata.get("promoted_image_tables_count") or 0) > 0
+            and (
+                not _is_pdf_source(source)
+                or (source.ocr_metadata or {}).get("applied") is True
+            )
+        )
+        if _is_pdf_source(source) and not promoted_scan_table:
             structure_retention = _calculate_pdf_structure_retention(source_text, candidate_text)
             table_preservation = _calculate_pdf_table_preservation(source_text, candidate_text)
             # A label-count heuristic mistakes dotted row leaders for many separate tables.
@@ -1289,6 +1297,13 @@ class DeterministicEvaluator(CandidateEvaluator):
                             monthly, grids
                         ):
                             table_preservation = 1.0
+        elif promoted_scan_table:
+            content_candidate = strip_markdown_decorations(candidate_text)
+            structure_retention = max(
+                calculate_structure_retention(source_text, candidate_text),
+                _structured_structure_retention(source_text, content_candidate),
+            )
+            table_preservation = 1.0
         elif structured:
             content_candidate = strip_markdown_decorations(candidate_text)
             structure_retention = _structured_structure_retention(source_text, content_candidate)
@@ -1307,10 +1322,12 @@ class DeterministicEvaluator(CandidateEvaluator):
             if revision and "<table" not in candidate_text.lower()
             else calculate_table_structure_consistency(candidate_text)
         )
-        if table_structure_consistency < 1.0:
+        if promoted_scan_table:
+            table_preservation = table_structure_consistency
+        elif table_structure_consistency < 1.0:
             # 라벨은 남았지만 열 구조가 깨진 표를 라벨 매칭 점수와 별개로 반영한다.
             table_preservation = _clamp(table_preservation * (0.7 + 0.3 * table_structure_consistency))
-        if structured:
+        if structured or promoted_scan_table:
             similarity = calculate_content_similarity(source_text, strip_markdown_decorations(candidate_text))
         elif _is_pdf_source(source) and getattr(self._config, "pdf_content_similarity_enabled", True):
             # pypdf 선형 원문 vs 마크다운 후보를 그대로 문자열 비교하면 표가

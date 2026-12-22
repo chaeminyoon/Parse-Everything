@@ -26,7 +26,7 @@
   <text class="label-hi" x="28" y="92">Parse Everything</text>
   <rect class="track" x="160" y="79" width="180" height="18" />
   <rect class="bar-hi" x="160" y="79" width="12" height="18" />
-  <text class="val-hi" x="348" y="92">15.1 ms</text>
+  <text class="val-hi" x="348" y="92">16.6 ms</text>
 
   <!-- Row 2: markitdown -->
   <text class="label" x="28" y="132">markitdown</text>
@@ -46,7 +46,7 @@
   <rect class="bar-lo" x="160" y="199" width="180" height="18" />
   <text class="val" x="348" y="212">280 ms</text>
 
-  <text class="subtitle" x="28" y="248">6.0x faster than markitdown · 18.5x faster than opendataloader-pdf</text>
+  <text class="subtitle" x="28" y="248">5.4x faster than markitdown · 16.9x faster than opendataloader-pdf</text>
 
   <!-- Center Divider -->
   <line class="divider" x1="430" y1="22" x2="430" y2="248" />

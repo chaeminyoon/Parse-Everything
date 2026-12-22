@@ -330,3 +330,164 @@ def enrich(table, image, folder):
         "revision": REVISION,
         "financial": financial,
     }
+
+
+_HANGUL_RE = re.compile(r"[가-힣]")
+_FUSED_MIXED_SCRIPT_RE = re.compile(r"[a-z][가-힣]|[가-힣][a-z]")
+_MIXED_CASE_LATIN_WITH_HANGUL_RE = re.compile(r"\b[A-Z][a-z]{1,}\b")
+_DIGIT_INSIDE_ALPHA_RE = re.compile(r"\b[A-Za-z]*\d+[a-z]{2,}\b|\b[a-z]{2,}\d+[A-Za-z]+\b")
+_GARBLED_PUNCT_WORD_RE = re.compile(r"[A-Za-z]\)[A-Za-z\s]|[A-Za-z][{}][A-Za-z0-9]")
+
+
+def _cell_needs_vision_rescue(cell: dict, *, is_korean: bool) -> bool:
+    txt = str(cell.get("text") or "").strip()
+    comp = compact(txt)
+    if comp in {"-", "—", "–"} or _AMOUNT.fullmatch(comp):
+        return False
+    if not txt:
+        return True
+    if _FUSED_MIXED_SCRIPT_RE.search(txt):
+        return True
+    if is_korean and _HANGUL_RE.search(txt) and _MIXED_CASE_LATIN_WITH_HANGUL_RE.search(txt):
+        return True
+    if _DIGIT_INSIDE_ALPHA_RE.search(txt) or _GARBLED_PUNCT_WORD_RE.search(txt):
+        return True
+    if txt.count("(") != txt.count(")") or txt.count("[") != txt.count("]") or txt.count('"') % 2 == 1:
+        return True
+    ocr_meta = cell.get("ocr")
+    if isinstance(ocr_meta, dict) and ocr_meta.get("selection") == "fallback":
+        alts = ocr_meta.get("alternatives") or []
+        best_sc = max((float(sc) for _, sc in alts), default=0.0)
+        if best_sc < 0.55 and len(comp) <= 3 and not comp.isdigit():
+            return True
+    return False
+
+
+def _run_apple_vision_on_crop(crop, *, is_korean: bool):
+    import importlib.util
+    from tempfile import TemporaryDirectory
+
+    if importlib.util.find_spec("ocrmac") is None:
+        return []
+    try:
+        from ocrmac import ocrmac  # type: ignore[import-not-found]
+
+        langs = ["ko-KR", "en-US"] if is_korean else ["en-US", "ko-KR"]
+        with TemporaryDirectory(prefix="pe_cell_vision_") as tmp:
+            png_path = Path(tmp) / "crop.png"
+            crop.save(png_path)
+            return ocrmac.OCR(
+                str(png_path),
+                recognition_level="accurate",
+                language_preference=langs,
+            ).recognize()
+    except Exception:
+        return []
+
+
+def apple_vision_rescue(table: dict, crop, *, is_korean: bool = False) -> int:
+    """Rescue noisy or empty table cells via a single macOS Apple Vision pass on ``crop``."""
+    from parsing_agent.vision_preprocess import normalize_spaced_hangul_label
+
+    cells = table.get("cells") or []
+    targets = [c for c in cells if _cell_needs_vision_rescue(c, is_korean=is_korean)]
+    if not targets:
+        return 0
+
+    annotations = _run_apple_vision_on_crop(crop, is_korean=is_korean)
+    if not annotations:
+        return 0
+
+    w_px, h_px = crop.size
+    boxes = []
+    for item in annotations:
+        if len(item) < 3 or not isinstance(item[2], (list, tuple)) or len(item[2]) < 4:
+            continue
+        txt = str(item[0] or "").strip()
+        conf = float(item[1]) if item[1] is not None else 0.0
+        if not txt or conf < 0.40:
+            continue
+        nx, ny_bot, nw, nh = (float(v) for v in item[2][:4])
+        x0 = nx * w_px
+        x1 = (nx + nw) * w_px
+        y0 = (1.0 - (ny_bot + nh)) * h_px
+        y1 = (1.0 - ny_bot) * h_px
+        boxes.append((txt, conf, (x0 + x1) * 0.5, (y0 + y1) * 0.5))
+
+    if not boxes:
+        return 0
+
+    rescued = 0
+    for cell in targets:
+        lx, ty, rx, by = cell["bbox"]
+        cell_h = max(8.0, float(by - ty))
+        inside = [
+            (t, sc, cx, cy)
+            for t, sc, cx, cy in boxes
+            if (lx - 2.0) <= cx <= (rx + 2.0) and (ty - 2.0) <= cy <= (by + 2.0)
+        ]
+        if not inside:
+            continue
+        band_step = max(8.0, cell_h * 0.38)
+        inside.sort(key=lambda item: (round(item[3] / band_step), item[2]))
+        cand = " ".join(t for t, _, _, _ in inside).strip()
+        if not cand:
+            continue
+        if is_korean and (cell.get("row") == 0 or cell.get("column") == 0):
+            cand = normalize_spaced_hangul_label(cand)
+        prev = str(cell.get("text") or "").strip()
+        if cand == prev:
+            continue
+        mean_sc = round(sum(sc for _, sc, _, _ in inside) / len(inside), 4)
+        ocr_info = cell.get("ocr")
+        if not isinstance(ocr_info, dict):
+            ocr_info = {"original": prev, "alternatives": []}
+        else:
+            ocr_info = dict(ocr_info)
+        ocr_info["apple_vision"] = [cand, mean_sc]
+        ocr_info["selection"] = "apple_vision"
+        cell["ocr"] = ocr_info
+        cell["text"] = cand
+        rescued += 1
+    return rescued
+
+
+_PURE_DOT_LEADER_RE = re.compile(r"(?:\s*\.\s*){3,}$")
+_LEADER_TAIL_RE = re.compile(r"\.{3,}(.*)$")
+_HEADER_UNMATCHED_QUOTE_RE = re.compile(r"([A-Za-z])['\"`]+$")
+
+
+def clean_scan_cell_text(text: str, *, is_header: bool = False) -> str:
+    """Clean dotted-leader OCR hallucinations and unmatched trailing header footnote quotes."""
+    if not text:
+        return text
+    cleaned = text.strip()
+    if not cleaned:
+        return ""
+
+    # 1. Dotted-leader OCR noise (e.g. "Civilian labor force. ...0.0.0.ecececeeeeeeeeseess")
+    m = _LEADER_TAIL_RE.search(cleaned)
+    if m is not None:
+        tail = m.group(1)
+        tail_stripped = re.sub(r"[\s.]", "", tail.lower())
+        if not any(ch in "123456789" for ch in tail_stripped) and set(tail_stripped) <= set("0ceos"):
+            cleaned = cleaned[: m.start()].rstrip()
+            if cleaned.endswith("."):
+                cleaned = cleaned[:-1].rstrip()
+    cleaned = _PURE_DOT_LEADER_RE.sub("", cleaned).rstrip()
+    if cleaned.endswith(".") and re.search(r"[A-Za-z]{3,}\.$", cleaned):
+        # Preserve intentional trailing period only if there was no leader stripped;
+        # pure dot leader regex above already removed trailing runs >= 3 dots.
+        pass
+
+    # 2. Unmatched trailing footnote quote on headers (e.g. "Seasonally adjusted'" -> "Seasonally adjusted")
+    if is_header and cleaned:
+        unmatched_single = cleaned.endswith("'") and cleaned.count("'") % 2 == 1
+        unmatched_double = cleaned.endswith('"') and cleaned.count('"') % 2 == 1
+        unmatched_tick = cleaned.endswith("`") and cleaned.count("`") % 2 == 1
+        if (unmatched_single or unmatched_double or unmatched_tick) and not (
+            unmatched_single and re.search(r"[A-Za-z]s'$", cleaned)
+        ):
+            cleaned = _HEADER_UNMATCHED_QUOTE_RE.sub(r"\1", cleaned).rstrip()
+
+    return cleaned

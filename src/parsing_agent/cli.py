@@ -106,6 +106,14 @@ def build_parser() -> argparse.ArgumentParser:
         help="Retry sparse English image detections",
     )
     parser.add_argument(
+        "--image-table-models",
+        help="Local Table Transformer + PP-OCRv5 model directory for 2D raster/scan table recovery.",
+    )
+    parser.add_argument(
+        "--image-table-ocr-lang",
+        help="Optional OCR language override for image_tables (defaults to --ocr-languages).",
+    )
+    parser.add_argument(
         "--region-ocr",
         action="store_true",
         help="Use local Tesseract for uncovered PDF image regions in fast-pdf.",
@@ -187,6 +195,8 @@ def main(argv: list[str] | None = None) -> int:
         scan_recognizer=args.scan_recognizer,
         scan_gate=args.scan_gate,
         recover_tables=args.recover_tables,
+        image_table_models=args.image_table_models or base_config.image_table_models,
+        image_table_ocr_lang=args.image_table_ocr_lang or base_config.image_table_ocr_lang,
         region_ocr=(args.region_ocr or args.region_vision) and not args.no_ocr,
         region_vision=args.region_vision and not args.no_ocr,
         vision_page_retry=args.vision_page_retry and not args.no_ocr,
