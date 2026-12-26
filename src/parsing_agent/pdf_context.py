@@ -157,14 +157,10 @@ def _has_spanning_cells_fast(cells: list[object], row_count: int, col_count: int
 
 
 def _detect_page_multicolumn(blocks: list[dict[str, Any]], page_width: float) -> bool:
-    """Detect 2-column layout when sufficient text blocks cleanly occupy left & right halves."""
+    """Detect 2-column (symmetric or asymmetric) or 3-column layouts on a page."""
     if page_width <= 0:
         return False
-    mid_x = page_width * 0.5
-    gutter_lo = page_width * 0.44
-    gutter_hi = page_width * 0.56
-    left_blocks: list[tuple[float, float]] = []
-    right_blocks: list[tuple[float, float]] = []
+    narrow: list[tuple[float, float, float, float]] = []
     spanning = 0
     for block in blocks:
         if block.get("type") != 0:
@@ -176,18 +172,149 @@ def _detect_page_multicolumn(blocks: list[dict[str, Any]], page_width: float) ->
         width = x1 - x0
         if width < page_width * 0.12 or (y1 - y0) < 8.0:
             continue
-        if x1 <= gutter_hi:
-            left_blocks.append((y0, y1))
-        elif x0 >= gutter_lo:
-            right_blocks.append((y0, y1))
-        elif x0 < mid_x and x1 > mid_x and width > page_width * 0.55:
+        if width > page_width * 0.56:
             spanning += 1
-    if len(left_blocks) < 2 or len(right_blocks) < 2:
+        elif x0 < page_width * 0.92 and x1 > page_width * 0.08:
+            narrow.append((x0, y0, x1, y1))
+
+    if len(narrow) < 4:
         return False
-    left_min, left_max = min(y0 for y0, _ in left_blocks), max(y1 for _, y1 in left_blocks)
-    right_min, right_max = min(y0 for y0, _ in right_blocks), max(y1 for _, y1 in right_blocks)
-    overlap = min(left_max, right_max) - max(left_min, right_min)
-    return overlap > 40.0 and (len(left_blocks) + len(right_blocks)) >= spanning * 2
+
+    # Fast check 1: classic 2-column centered layout
+    gutter_lo = page_width * 0.44
+    gutter_hi = page_width * 0.56
+    left_blocks = [(y0, y1) for x0, y0, x1, y1 in narrow if x1 <= gutter_hi]
+    right_blocks = [(y0, y1) for x0, y0, x1, y1 in narrow if x0 >= gutter_lo]
+    if len(left_blocks) >= 2 and len(right_blocks) >= 2:
+        overlap = min(max(y1 for _, y1 in left_blocks), max(y1 for _, y1 in right_blocks)) - max(
+            min(y0 for y0, _ in left_blocks), min(y0 for y0, _ in right_blocks)
+        )
+        if overlap > 40.0 and (len(left_blocks) + len(right_blocks)) >= spanning * 2:
+            return True
+
+    # General check 2: 3-column or asymmetric 2-column via vertical gutter sweep
+    lo_x = page_width * 0.22
+    hi_x = page_width * 0.78
+    step = (hi_x - lo_x) / 100.0
+    if step <= 0:
+        return False
+    max_cross = max(0, int(len(narrow) * 0.05))
+    open_xs = [
+        lo_x + i * step
+        for i in range(101)
+        if sum(1 for x0, _, x1, _ in narrow if x0 < (lo_x + i * step) - 2.0 and x1 > (lo_x + i * step) + 2.0) <= max_cross
+    ]
+    if not open_xs:
+        return False
+    intervals: list[tuple[float, float]] = []
+    start = prev = open_xs[0]
+    for cx in open_xs[1:]:
+        if cx - prev > step * 1.5:
+            intervals.append((start, prev))
+            start = cx
+        prev = cx
+    intervals.append((start, prev))
+    cuts = [(a + b) * 0.5 for a, b in intervals if (b - a) >= max(2.0, page_width * 0.008)]
+    if not cuts:
+        return False
+
+    for cut_pair in (
+        [(cuts[i], cuts[j]) for i in range(len(cuts)) for j in range(i + 1, len(cuts)) if cuts[j] - cuts[i] >= page_width * 0.22]
+        + [(c,) for c in cuts if page_width * 0.28 <= c <= page_width * 0.72]
+    ):
+        buckets: list[list[tuple[float, float]]] = [[] for _ in range(len(cut_pair) + 1)]
+        for x0, y0, x1, y1 in narrow:
+            if any(x0 < c - 4.0 and x1 > c + 4.0 for c in cut_pair):
+                continue
+            mid = (x0 + x1) * 0.5
+            buckets[sum(1 for c in cut_pair if mid > c)].append((y0, y1))
+        if all(len(b) >= 2 for b in buckets):
+            ok_overlap = True
+            for a, b in zip(buckets, buckets[1:]):
+                ov = min(max(y1 for _, y1 in a), max(y1 for _, y1 in b)) - max(min(y0 for y0, _ in a), min(y0 for y0, _ in b))
+                if ov <= 40.0:
+                    ok_overlap = False
+                    break
+            if ok_overlap and sum(len(b) for b in buckets) >= spanning * 2:
+                return True
+    return False
+
+
+def _split_lines_by_gutters(
+    block_lines: list[CachedPageLine],
+    page_width: float,
+) -> list[list[CachedPageLine]]:
+    """Split a PDF block whose lines span 2 or 3 columns across clean vertical gutters."""
+    if page_width <= 0 or len(block_lines) < 2:
+        return [block_lines]
+
+    # Try 3-column or dynamic 2-column vertical gutter split on narrow lines
+    narrow = [ln for ln in block_lines if (ln.bbox[2] - ln.bbox[0]) < page_width * 0.56]
+    wide = [ln for ln in block_lines if (ln.bbox[2] - ln.bbox[0]) >= page_width * 0.56]
+    if len(narrow) < 2:
+        return [block_lines]
+
+    # Fast path: centered 2-column split (including mixed blocks with 1-2 spanning lines)
+    left_lns = [ln for ln in narrow if ln.bbox[2] <= page_width * 0.505]
+    right_lns = [ln for ln in narrow if ln.bbox[0] >= page_width * 0.495]
+    if (
+        left_lns
+        and right_lns
+        and len(left_lns) + len(right_lns) == len(narrow)
+        and (min(ln.bbox[0] for ln in right_lns) - max(ln.bbox[2] for ln in left_lns)) >= max(4.0, page_width * 0.01)
+    ):
+        groups: list[list[CachedPageLine]] = []
+        if wide:
+            groups.append(wide)
+        groups.extend([left_lns, right_lns])
+        return groups
+
+    # General 3-column or asymmetric 2-column gutter split
+    lo_x = page_width * 0.25
+    hi_x = page_width * 0.75
+    step = (hi_x - lo_x) / 80.0
+    if step <= 0:
+        return [block_lines]
+    open_xs = [
+        lo_x + i * step
+        for i in range(81)
+        if not any(ln.bbox[0] < (lo_x + i * step) - 1.5 and ln.bbox[2] > (lo_x + i * step) + 1.5 for ln in narrow)
+    ]
+    if not open_xs:
+        return [block_lines]
+    intervals: list[tuple[float, float]] = []
+    start = prev = open_xs[0]
+    for cx in open_xs[1:]:
+        if cx - prev > step * 1.5:
+            intervals.append((start, prev))
+            start = cx
+        prev = cx
+    intervals.append((start, prev))
+    min_gap = max(6.0, page_width * 0.015)
+    cuts = [(a + b) * 0.5 for a, b in intervals if (b - a) >= min_gap]
+    if not cuts:
+        return [block_lines]
+
+    # Pick up to 2 well-separated cuts
+    chosen: list[float] = []
+    for c in cuts:
+        if not chosen or (c - chosen[-1]) >= page_width * 0.22:
+            chosen.append(c)
+        if len(chosen) == 2:
+            break
+
+    buckets: list[list[CachedPageLine]] = [[] for _ in range(len(chosen) + 1)]
+    for ln in narrow:
+        mid = (ln.bbox[0] + ln.bbox[2]) * 0.5
+        buckets[sum(1 for c in chosen if mid > c)].append(ln)
+    non_empty = [b for b in buckets if b]
+    if len(non_empty) >= 2:
+        groups = []
+        if wide:
+            groups.append(wide)
+        groups.extend(non_empty)
+        return groups
+    return [block_lines]
 
 
 @dataclass(frozen=True, slots=True)
@@ -553,18 +680,8 @@ def _analyze_page_chunk(
                         )
                     )
                 if block_lines:
-                    # PDF generators sometimes group left- and right-column lines into one block.
-                    # Split cleanly when a central gutter separates all lines into left & right halves.
-                    if page_width > 0 and len(block_lines) >= 2:
-                        left_lns = [ln for ln in block_lines if ln.bbox[2] < page_width * 0.49]
-                        right_lns = [ln for ln in block_lines if ln.bbox[0] > page_width * 0.51]
-                        line_groups = (
-                            (left_lns, right_lns)
-                            if left_lns and right_lns and len(left_lns) + len(right_lns) == len(block_lines)
-                            else (block_lines,)
-                        )
-                    else:
-                        line_groups = (block_lines,)
+                    # PDF generators sometimes group multi-column lines into one block.
+                    line_groups = _split_lines_by_gutters(block_lines, page_width)
                     for grp in line_groups:
                         gbbox = (
                             min(ln.bbox[0] for ln in grp),

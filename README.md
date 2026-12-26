@@ -190,10 +190,10 @@ Mean scores across the 4 rasterized 200-DPI scanned PDFs:
 
 | Parser | `GriTS_Top` | `GriTS_Con` | Mean TEDS | Mean time |
 | --- | ---: | ---: | ---: | ---: |
-| Parse Everything (`OCR + TATR + PP-OCRv5`) | 1.0000 | 0.9982 | 0.9964 | 4,063 ms |
-| `pymupdf4llm` 1.27.2.3 | 0.4071 | 0.3711 | 0.3723 | 1,656 ms |
-| Parse Everything (`OCR only`) | 0.0000 | 0.0000 | 0.0000 | 1,360 ms |
-| `opendataloader-pdf` 2.7.0 | 0.0000 | 0.0000 | 0.0000 | 520 ms |
+| Parse Everything (`OCR + TATR + PP-OCRv5`) | 1.0000 | 0.9982 | 0.9987 | 3,175 ms |
+| `pymupdf4llm` 1.27.2.3 | 0.4071 | 0.3711 | 0.3723 | 1,351 ms |
+| Parse Everything (`OCR only`) | 0.0000 | 0.0000 | 0.0000 | 1,145 ms |
+| `opendataloader-pdf` 2.7.0 | 0.0000 | 0.0000 | 0.0000 | 454 ms |
 | `markitdown` 0.1.10 | 0.0000 | 0.0000 | 0.0000 | 22 ms |
 
 <details>
@@ -201,14 +201,14 @@ Mean scores across the 4 rasterized 200-DPI scanned PDFs:
 
 | Case | PE (`TATR + PP-OCRv5`) `GriTS_Top` / `GriTS_Con` / `TEDS` | `pymupdf4llm` TEDS | `opendataloader-pdf` TEDS | `markitdown` TEDS | PE (`OCR only`) TEDS |
 | --- | :---: | ---: | ---: | ---: | ---: |
-| `03_bordered_table_scan.pdf` | 1.0000 / 1.0000 / 0.9912 | 0.0000 | 0.0000 | 0.0000 | 0.0000 |
+| `03_bordered_table_scan.pdf` | 1.0000 / 1.0000 / 1.0000 | 0.0000 | 0.0000 | 0.0000 | 0.0000 |
 | `04_borderless_table_scan.pdf` | 1.0000 / 1.0000 / 1.0000 | 0.7433 | 0.0000 | 0.0000 | 0.0000 |
 | `attention_p10_scan.pdf` | 1.0000 / 0.9989 / 0.9992 | 0.7458 | 0.0000 | 0.0000 | 0.0000 |
 | `attention_p10_skew3_5_scan.pdf` | 1.0000 / 0.9938 / 0.9954 | 0.0000 | 0.0000 | 0.0000 | 0.0000 |
-| `employment.png` | 0.8889 / 0.8598 / 0.7805 | n/a | n/a | 0.0000 | 0.0000 |
+| `employment.png` | 0.8889 / 0.8530 / 0.7750 | n/a | n/a | 0.0000 | 0.0000 |
 | `ports.png` | 1.0000 / 0.9807 / 0.9864 | n/a | n/a | 0.0000 | 0.0000 |
 
-Mean across all 6 cases (4 scanned PDFs + 2 raster PNG crops): Parse Everything (`OCR + TATR + PP-OCRv5`) achieved `GriTS_Top = 0.9815`, `GriTS_Con = 0.9722`, `Mean TEDS = 0.9588` (`3,484 ms` mean); Parse Everything (`OCR only`) and `markitdown` 0.1.10 both scored `0.0000` (`1,285 ms` and `18 ms` mean).
+Mean across all 6 cases (4 scanned PDFs + 2 raster PNG crops): Parse Everything (`OCR + TATR + PP-OCRv5`) achieved `GriTS_Top = 0.9815`, `GriTS_Con = 0.9711`, `Mean TEDS = 0.9593` (`2,729 ms` mean); Parse Everything (`OCR only`) and `markitdown` 0.1.10 both scored `0.0000` (`1,152 ms` and `18 ms` mean).
 
 </details>
 
@@ -222,12 +222,12 @@ Deduplicated sample of 1,000 single-page PDFs (539 scorable pages, 2,106 exact n
 | Table cell strings (`/ 853`) | 674 | 564 | 667 |
 | Reading order (`/ 448`) | 98 | 93 | 24 |
 
-With the separate `reading_text` extractor, reading order passes rose from 98 to 115 (and 129 with English OCR enabled on 68 scanned pages).
+On the same 148 reading-order pages (448 checks), N-column gutter detection and Unicode dehyphenation raised `fast-pdf` (no OCR) from `98` to `130`, and raised the standalone `reading_text` extractor to `170` native (`185` with English OCR on 68 scanned pages; `185 / 191 = 96.9%` order accuracy when both phrases appear; [`benchmarks/results/reading_text.json`](benchmarks/results/reading_text.json)).
 
 ### Other recorded evaluations
 
 - Real public English PDFs (`Attention`, `BERT`, `Docling`, `NOAA CO-OPS`, `NOAA NDBC`, `NIST AI RMF`, `NIST SP 800-218 SSDF`, `IRS 1040`, 153 pages total): [`benchmarks/results/EXPANDED_VALIDATION.md`](benchmarks/results/EXPANDED_VALIDATION.md). A separate 123-PDF (1,925-page) sweep of ACL Anthology, arXiv, and IRS forms is in [`benchmarks/results/PUBLIC_PDF_COMPARISON.md`](benchmarks/results/PUBLIC_PDF_COMPARISON.md).
-- Image tables (Table Transformer + English cell OCR on 50 pages rendered at 2x PNG): `137 / 139` cell text (`130 / 139` with header/neighbor relations) on dev, and `90 / 116` (`80 / 116` with relations) on unseen holdout ([`benchmarks/results/english_cells.json`](benchmarks/results/english_cells.json)).
+- Image tables (Table Transformer + English cell OCR on 50 pages rendered at 2x PNG): baseline `137 / 139` cell (`130 / 139` relations) on dev and `90 / 116` (`80 / 116` relations) on unseen holdout ([`benchmarks/results/english_cells.json`](benchmarks/results/english_cells.json)); with unpadded thread-parallel ONNX + MPS + Apple Vision cell-width guards, unseen holdout reached `92 / 116` cell (`85 / 116` relations) at `1.42 s/page` (`4.0x` faster than `5.67 s/page`).
 - Verification traps and throughput: `8 / 8` corrupted/trap cases routed to `human_review` (`0.0%` false auto-accept); 100-page table stress PDF parsed in `0.39 s` ([`benchmarks/results/four_criteria_results.json`](benchmarks/results/four_criteria_results.json)).
 - Human-labeled pilot (Spearman `rho = +0.73` for LLM judge, `+0.69` for total score): [`golden/PILOT_FINDINGS.md`](golden/PILOT_FINDINGS.md). Korean examples and benchmarks are in [`README.ko.md`](README.ko.md).
 

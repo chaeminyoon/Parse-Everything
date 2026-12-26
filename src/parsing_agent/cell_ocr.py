@@ -55,7 +55,8 @@ def _session(folder):
     ort.disable_telemetry_events()
     _validate(folder)
     options = ort.SessionOptions()
-    options.intra_op_num_threads = max(1, min(4, os.cpu_count() or 1))
+    options.intra_op_num_threads = 1
+    options.inter_op_num_threads = 1
     available = set(ort.get_available_providers())
     providers = [p for p in ("CUDAExecutionProvider", "CPUExecutionProvider") if p in available] or ["CPUExecutionProvider"]
     model = ort.InferenceSession(
@@ -99,42 +100,23 @@ def _read(pixels, model, dictionary, padding):
 
 
 def _read_batch(items, model, dictionary, *, chunk_size: int = 16):
-    """Run width-bucketed mini-batch ONNX inference across multiple cells in C++."""
-    import numpy as np
+    """Run unpadded single-crop ONNX inference concurrently across worker threads.
+
+    PP-OCRv5 uses SVTR global width attention where right-padding heterogeneous
+    widths into a single mini-batch both slows CPU inference and introduces
+    padding hallucinations. Running unpadded single-crop calls across a thread
+    pool preserves bit-for-bit single-crop accuracy while utilizing multiple cores.
+    """
+    import os
+    from concurrent.futures import ThreadPoolExecutor
 
     if not items:
         return []
-    input_meta = model.get_inputs()[0]
-    input_name = input_meta.name
-    batch_dim = input_meta.shape[0] if input_meta.shape else 1
-    dynamic_batch = not isinstance(batch_dim, int) or batch_dim != 1
-
-    prepared = [(idx, _prepare_cell_tensor(pix, pad)) for idx, (pix, pad) in enumerate(items)]
-    results: list[tuple[str, float]] = [("", 0.0)] * len(items)
-
-    if not dynamic_batch:
-        for idx, chw in prepared:
-            out = model.run(None, {input_name: chw[None, ...]})[0][0]
-            results[idx] = _decode(out, dictionary)
-        return results
-
-    # Sort by width so each mini-batch pads minimal right whitespace (1.0 in normalized [-1, 1])
-    prepared.sort(key=lambda pair: pair[1].shape[-1])
-    for start in range(0, len(prepared), chunk_size):
-        batch_slice = prepared[start : start + chunk_size]
-        max_w = max(chw.shape[-1] for _, chw in batch_slice)
-        batch_tensor = np.ones((len(batch_slice), 3, 48, max_w), dtype=np.float32)
-        for b_i, (_, chw) in enumerate(batch_slice):
-            batch_tensor[b_i, :, :, : chw.shape[-1]] = chw
-        try:
-            probs_batch = model.run(None, {input_name: batch_tensor})[0]
-            for b_i, (orig_idx, _) in enumerate(batch_slice):
-                results[orig_idx] = _decode(probs_batch[b_i], dictionary)
-        except Exception:
-            for orig_idx, chw in batch_slice:
-                out = model.run(None, {input_name: chw[None, ...]})[0][0]
-                results[orig_idx] = _decode(out, dictionary)
-    return results
+    if len(items) <= 2:
+        return [_read(pix, model, dictionary, pad) for pix, pad in items]
+    workers = min(6, os.cpu_count() or 4, len(items))
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        return list(pool.map(lambda item: _read(item[0], model, dictionary, item[1]), items))
 
 
 def _format_amount(value):
@@ -339,12 +321,25 @@ _DIGIT_INSIDE_ALPHA_RE = re.compile(r"\b[A-Za-z]*\d+[a-z]{2,}\b|\b[a-z]{2,}\d+[A
 _GARBLED_PUNCT_WORD_RE = re.compile(r"[A-Za-z]\)[A-Za-z\s]|[A-Za-z][{}][A-Za-z0-9]")
 
 
+_STANDALONE_PIPE_I_RE = re.compile(r"(?<=[A-Za-z]\s)\|(?=\s[a-z])")
+_LEADING_ZERO_INT_RE = re.compile(r"^0\d{2,}$")
+
+
 def _cell_needs_vision_rescue(cell: dict, *, is_korean: bool) -> bool:
     txt = str(cell.get("text") or "").strip()
     comp = compact(txt)
+    ocr_meta = cell.get("ocr")
+    best_sc = 1.0
+    if isinstance(ocr_meta, dict):
+        alts = ocr_meta.get("alternatives") or []
+        best_sc = max((float(sc) for _, sc in alts), default=0.0)
+    if _LEADING_ZERO_INT_RE.fullmatch(comp) and best_sc < 0.70:
+        return True
     if comp in {"-", "—", "–"} or _AMOUNT.fullmatch(comp):
         return False
     if not txt:
+        return True
+    if _STANDALONE_PIPE_I_RE.search(txt):
         return True
     if _FUSED_MIXED_SCRIPT_RE.search(txt):
         return True
@@ -354,10 +349,15 @@ def _cell_needs_vision_rescue(cell: dict, *, is_korean: bool) -> bool:
         return True
     if txt.count("(") != txt.count(")") or txt.count("[") != txt.count("]") or txt.count('"') % 2 == 1:
         return True
-    ocr_meta = cell.get("ocr")
+    if (
+        (cell.get("header") or int(cell.get("row", 99)) <= 1)
+        and isinstance(ocr_meta, dict)
+        and ocr_meta.get("selection") == "original"
+        and best_sc < 0.35
+        and len(txt) >= 4
+    ):
+        return True
     if isinstance(ocr_meta, dict) and ocr_meta.get("selection") == "fallback":
-        alts = ocr_meta.get("alternatives") or []
-        best_sc = max((float(sc) for _, sc in alts), default=0.0)
         if best_sc < 0.55 and len(comp) <= 3 and not comp.isdigit():
             return True
     return False
@@ -373,14 +373,21 @@ def _run_apple_vision_on_crop(crop, *, is_korean: bool):
         from ocrmac import ocrmac  # type: ignore[import-not-found]
 
         langs = ["ko-KR", "en-US"] if is_korean else ["en-US", "ko-KR"]
-        with TemporaryDirectory(prefix="pe_cell_vision_") as tmp:
-            png_path = Path(tmp) / "crop.png"
-            crop.save(png_path)
+        try:
             return ocrmac.OCR(
-                str(png_path),
+                crop,
                 recognition_level="accurate",
                 language_preference=langs,
             ).recognize()
+        except (TypeError, ValueError):
+            with TemporaryDirectory(prefix="pe_cell_vision_") as tmp:
+                png_path = Path(tmp) / "crop.png"
+                crop.save(png_path)
+                return ocrmac.OCR(
+                    str(png_path),
+                    recognition_level="accurate",
+                    language_preference=langs,
+                ).recognize()
     except Exception:
         return []
 
@@ -412,7 +419,7 @@ def apple_vision_rescue(table: dict, crop, *, is_korean: bool = False) -> int:
         x1 = (nx + nw) * w_px
         y0 = (1.0 - (ny_bot + nh)) * h_px
         y1 = (1.0 - ny_bot) * h_px
-        boxes.append((txt, conf, (x0 + x1) * 0.5, (y0 + y1) * 0.5))
+        boxes.append((txt, conf, (x0 + x1) * 0.5, (y0 + y1) * 0.5, x0, x1))
 
     if not boxes:
         return 0
@@ -421,10 +428,15 @@ def apple_vision_rescue(table: dict, crop, *, is_korean: bool = False) -> int:
     for cell in targets:
         lx, ty, rx, by = cell["bbox"]
         cell_h = max(8.0, float(by - ty))
+        cell_w = max(8.0, float(rx - lx))
+        x_margin = max(10.0, cell_w * 0.25)
         inside = [
             (t, sc, cx, cy)
-            for t, sc, cx, cy in boxes
-            if (lx - 2.0) <= cx <= (rx + 2.0) and (ty - 2.0) <= cy <= (by + 2.0)
+            for t, sc, cx, cy, bx0, bx1 in boxes
+            if (lx - 2.0) <= cx <= (rx + 2.0)
+            and (ty - 2.0) <= cy <= (by + 2.0)
+            and bx0 >= (lx - x_margin)
+            and bx1 <= (rx + x_margin)
         ]
         if not inside:
             continue
@@ -438,6 +450,14 @@ def apple_vision_rescue(table: dict, crop, *, is_korean: bool = False) -> int:
         prev = str(cell.get("text") or "").strip()
         if cand == prev:
             continue
+        # For leading-zero numeric cells (e.g. "056"), accept Apple Vision ONLY if it restores a decimal point
+        if _LEADING_ZERO_INT_RE.fullmatch(compact(prev)):
+            cand_comp = compact(cand)
+            if not (
+                re.fullmatch(r"0?\.\d+", cand_comp)
+                and cand_comp.lstrip("0").lstrip(".") == compact(prev).lstrip("0")
+            ):
+                continue
         mean_sc = round(sum(sc for _, sc, _, _ in inside) / len(inside), 4)
         ocr_info = cell.get("ocr")
         if not isinstance(ocr_info, dict):
@@ -489,5 +509,19 @@ def clean_scan_cell_text(text: str, *, is_header: bool = False) -> str:
             unmatched_single and re.search(r"[A-Za-z]s'$", cleaned)
         ):
             cleaned = _HEADER_UNMATCHED_QUOTE_RE.sub(r"\1", cleaned).rstrip()
+
+    # 3. Standalone pipe misread as English pronoun "I" (e.g. "I thought | was infertile")
+    cleaned = _STANDALONE_PIPE_I_RE.sub("I", cleaned)
+
+    # 4. Stray space before closing paren after a digit (e.g. "0.86 (0.81 0.90 )" -> "0.86 (0.81 0.90)")
+    cleaned = re.sub(r"(\d)\s+\)", r"\1)", cleaned)
+
+    # 5. Leading/trailing vertical cell-border stroke artifacts (e.g. "|1" -> "1", "|" -> "")
+    if not (
+        cleaned.startswith("|")
+        and cleaned.endswith("|")
+        and len(cleaned.strip("|")) >= 1
+    ):
+        cleaned = re.sub(r"^[|│┃｜]+\s*|\s*[|│┃｜]+$", "", cleaned).strip()
 
     return cleaned

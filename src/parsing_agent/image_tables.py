@@ -9,6 +9,7 @@ import io
 import itertools
 import json
 import math
+import os
 import re
 import subprocess
 from functools import lru_cache
@@ -231,14 +232,15 @@ def refine(image, items):
     except ImportError:
         return list(items), {"rows": False, "columns": False}
 
-    mask = np.asarray(image.convert("L")) < 180
+    gray = np.asarray(image.convert("L"))
+    mask = gray < 180
     xs = _rules(mask, 0, _tracks(items, "table column", 0))
     ys = _rules(mask, 1, _tracks(items, "table row", 1))
     # Very light hairlines can vanish after rasterization. Retry only when
     # both axes support a closed grid near the model's predicted extent.
     if not xs or not ys:
         for threshold in (180, 220):
-            alt = np.asarray(image.convert("L")) < threshold
+            alt = gray < threshold
             axes = []
             for axis, kind in enumerate(("table column", "table row")):
                 tracks = _tracks(items, kind, axis)
@@ -396,7 +398,9 @@ def _ocr(image, lang):
             plane[max(0, i - 2) : i + 3] = 255
     image = Image.fromarray(pixels)
     buf = io.BytesIO()
-    image.save(buf, "PNG")
+    image.save(buf, "PNG", compress_level=1)
+    env = dict(os.environ)
+    env.setdefault("OMP_THREAD_LIMIT", "1")
     output = subprocess.run(
         [
             "tesseract",
@@ -413,6 +417,7 @@ def _ocr(image, lang):
         capture_output=True,
         check=True,
         timeout=60,
+        env=env,
     )
     words = []
     for row in csv.DictReader(
@@ -493,14 +498,14 @@ def analyze(
                 unrotate_bbox,
             )
 
+            langs_split = set((ocr_lang or "").split("+"))
             prep_meta = PreprocessMeta(original_size=image.size)
             if not native:
                 image, prep_meta = preprocess_scan_image(
                     image,
-                    remove_red_stamps=True,
+                    remove_red_stamps=("kor" in langs_split),
                     deskew=True,
                 )
-            langs_split = set((ocr_lang or "").split("+"))
             english = Path(root) / "languages/english"
             korean = Path(root) / "languages/korean"
             english_ready = "eng" in langs_split and (english / "rec.onnx").exists()
@@ -684,7 +689,7 @@ def analyze(
                             raw_txt,
                             is_header=bool(c_item.get("header") or c_item.get("row") == 0),
                         )
-                        if cleaned_txt and cleaned_txt != raw_txt:
+                        if (cleaned_txt or re.fullmatch(r"[|│┃｜\s]+", raw_txt)) and cleaned_txt != raw_txt:
                             c_item["text"] = cleaned_txt
                 if not geom_enhanced and not rules["columns"]:
                     _join_unit_header(table)
