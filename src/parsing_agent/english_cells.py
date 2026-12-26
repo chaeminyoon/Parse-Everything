@@ -4,7 +4,7 @@ import re
 import subprocess
 from itertools import pairwise
 
-from parsing_agent.cell_ocr import REPO, REVISION, _read, _session
+from parsing_agent.cell_ocr import REPO, REVISION, _read, _read_batch, _session
 
 
 def _runs(mask):
@@ -210,6 +210,12 @@ def _ink(z):
         z[(z < 170).mean(1) > 0.88, :] = 255
     z[z.mean(1) < 86, :] = 255
     z[:, z.mean(0) < 86] = 255
+    # Strip anti-aliased horizontal rules clinging to the top/bottom 4px edge of a cell crop
+    edge_h = min(4, z.shape[0] // 4)
+    if edge_h > 0:
+        for row_idx in (*range(edge_h), *range(z.shape[0] - edge_h, z.shape[0])):
+            if (z[row_idx] < 185).mean() > 0.75:
+                z[row_idx, :] = 255
     yy, xx = np.where(z < min(185, float(np.median(z)) - 45))
     if len(xx) < 6 or np.ptp(yy) < 3:
         return None
@@ -258,20 +264,20 @@ def choose(raw, opts, *, decimal=False):
     ):
         return text
     if re.fullmatch(r"[+-]?\d+(?:[.,]\d+)*", clean):
-        if (
-            len(opts) == 2
-            and opts[0][0] == opts[1][0]
-            and min(p for _, p in opts) > 0.90
-        ):
+        if len(opts) == 2 and opts[0][0] == opts[1][0]:
+            min_p = min(p for _, p in opts)
+            max_p = max(p for _, p in opts)
             if (
                 decimal
                 and clean.isdigit()
                 and re.fullmatch(r"\d*\.\d+", text)
                 and text.replace(".", "") == clean
+                and (min_p > 0.90 or (max_p >= 0.94 and min_p >= 0.80))
             ):
                 return text
             if (
-                decimal
+                min_p > 0.90
+                and decimal
                 and text.startswith("+")
                 and len(text) == len(clean)
                 and text[1:] == clean[1:]
@@ -280,7 +286,8 @@ def choose(raw, opts, *, decimal=False):
             ):
                 return text
             if (
-                clean.isdigit()
+                min_p > 0.90
+                and clean.isdigit()
                 and len(text) >= len(clean) >= 8
                 and len(text) - len(clean) <= 1
                 and re.fullmatch(r"[A-Z0-9]+", text)
@@ -392,6 +399,7 @@ def _wrapped_choice(original, reads):
     if not reads or any(not t or score < 0.86 for t, score in reads):
         return original
     text = " ".join(t.strip() for t, _ in reads)
+    text = re.sub(r"([a-z]{3,})-\s+([a-z]{2,})", r"\1\2", text)
     text = re.sub(r"(?<=[a-zA-Z]-) (?=[a-z])", "", text)
 
     # Only extend a transcription when its existing words survive.
@@ -410,27 +418,60 @@ def _wrapped_choice(original, reads):
 
 
 def enrich(table, crop, folder):
+    from collections import Counter
     import numpy as np
 
     model, dictionary = _session(folder)
     pixels = np.asarray(crop.convert("L"))
-    from collections import Counter
-
+    dec_re = re.compile(r"(?:^|[<>+\-−])\d*\.\d+")
     decimals = Counter(
-        c["column"] for c in table["cells"] if re.fullmatch(r"[+-]?\d*\.\d+", c["text"])
+        c["column"] for c in table["cells"] if dec_re.search(str(c.get("text") or ""))
     )
-    pending = []
-    line_budget = 64
-    budget = 10
+
+    # Collect valid cell crops once for width-bucketed batch ONNX inference
+    entries = []
     for cell in table["cells"]:
         x, y, r, b = map(round, cell["bbox"])
         z = _ink(pixels[max(0, y + 2) : b - 2, max(0, x + 2) : r - 2])
         if z is None:
             continue
+        entries.append((cell, z, x, y, r, b))
+
+    # Batch Pass 1 (padding=3)
+    pass1 = _read_batch([(z, 3) for _, z, _, _, _, _ in entries], model, dictionary)
+
+    # Include high-confidence Pass-1 decimals in per-column decimal evidence
+    for (cell, _, _, _, _, _), (p1_text, p1_conf) in zip(entries, pass1, strict=True):
+        if p1_conf >= 0.90 and re.fullmatch(r"[+-]?\d*\.\d+", p1_text):
+            if not dec_re.search(str(cell.get("text") or "")):
+                decimals[cell["column"]] += 1
+
+    # Batch Pass 2 (padding=6) only for cells whose Pass-1 differs from Tesseract raw text
+    retry_indices = [
+        idx
+        for idx, ((cell, _, _, _, _, _), (p1_text, _)) in enumerate(
+            zip(entries, pass1, strict=True)
+        )
+        if p1_text != cell["text"]
+    ]
+    pass2_list = _read_batch(
+        [(entries[idx][1], 6) for idx in retry_indices], model, dictionary
+    )
+    pass2_map = dict(zip(retry_indices, pass2_list, strict=True))
+
+    # Resolve Pass 1/2 choices, light_text (dark-bg header rescue), and collect wrapped lines
+    intermediate = []
+    wrapped_flat = []
+    wrapped_owners: list[tuple[int, int]] = []
+    line_budget = 64
+    budget = 10
+    for idx, ((cell, z, x, y, r, b), p1_pred) in enumerate(
+        zip(entries, pass1, strict=True)
+    ):
         raw = cell["text"]
-        opts = [_read(z, model, dictionary, 3)]
-        if opts[0][0] != raw:
-            opts.append(_read(z, model, dictionary, 6))
+        opts = [p1_pred]
+        if idx in pass2_map:
+            opts.append(pass2_map[idx])
         choice = choose(raw, opts, decimal=decimals[cell["column"]] >= 2)
         if cell.get("split_from_baselines") and raw:
             choice = raw
@@ -457,17 +498,33 @@ def enrich(table, crop, folder):
                 or (alt.isalpha() and len(alt) >= len(choice))
             ):
                 choice = alt
-        reads = []
         if line_budget and not alt and not cell.get("split_from_baselines"):
             lines = _wrapped_lines(z)
             if lines and len(lines) <= line_budget:
                 line_budget -= len(lines)
-                reads = [_read(line, model, dictionary, 3) for line in lines]
-                updated = _wrapped_choice(choice, reads)
-                if updated != choice:
-                    choice = updated
-                else:
-                    reads = []
+                wrapped_flat.extend((line, 3) for line in lines)
+                wrapped_owners.append((idx, len(lines)))
+        intermediate.append((cell, choice, opts, alt))
+
+    # Batch Pass 3: wrapped multi-line strips
+    wrapped_preds = (
+        _read_batch(wrapped_flat, model, dictionary) if wrapped_flat else []
+    )
+    wrapped_map: dict[int, list[tuple[str, float]]] = {}
+    cursor = 0
+    for owner_idx, count in wrapped_owners:
+        wrapped_map[owner_idx] = wrapped_preds[cursor : cursor + count]
+        cursor += count
+
+    pending = []
+    for idx, (cell, choice, opts, alt) in enumerate(intermediate):
+        reads = wrapped_map.get(idx, [])
+        if reads:
+            updated = _wrapped_choice(choice, reads)
+            if updated != choice:
+                choice = updated
+            else:
+                reads = []
         pending.append((cell, choice, opts, alt, reads))
     for cell, text, opts, alt, reads in pending:
         cell["ocr"] = {

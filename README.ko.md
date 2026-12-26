@@ -220,10 +220,10 @@ TEDS 격차의 대부분은 `04_borderless_table.pdf`(`1.000` vs `0.860 / 0.821 
 
 | 파서 | `GriTS_Top` | `GriTS_Con` | 평균 TEDS | 평균 소요 시간 |
 | --- | ---: | ---: | ---: | ---: |
-| Parse Everything (`OCR + TATR + PP-OCRv5`) | 1.0000 | 0.9982 | 0.9964 | 4,063 ms |
-| `pymupdf4llm` 1.27.2.3 | 0.4071 | 0.3711 | 0.3723 | 1,656 ms |
-| Parse Everything (`OCR only`) | 0.0000 | 0.0000 | 0.0000 | 1,360 ms |
-| `opendataloader-pdf` 2.7.0 | 0.0000 | 0.0000 | 0.0000 | 520 ms |
+| Parse Everything (`OCR + TATR + PP-OCRv5`) | 1.0000 | 0.9982 | 0.9987 | 3,175 ms |
+| `pymupdf4llm` 1.27.2.3 | 0.4071 | 0.3711 | 0.3723 | 1,351 ms |
+| Parse Everything (`OCR only`) | 0.0000 | 0.0000 | 0.0000 | 1,145 ms |
+| `opendataloader-pdf` 2.7.0 | 0.0000 | 0.0000 | 0.0000 | 454 ms |
 | `markitdown` 0.1.10 | 0.0000 | 0.0000 | 0.0000 | 22 ms |
 
 <details>
@@ -231,14 +231,14 @@ TEDS 격차의 대부분은 `04_borderless_table.pdf`(`1.000` vs `0.860 / 0.821 
 
 | 케이스 | PE (`TATR + PP-OCRv5`) `GriTS_Top` / `GriTS_Con` / `TEDS` | `pymupdf4llm` TEDS | `opendataloader-pdf` TEDS | `markitdown` TEDS | PE (`OCR only`) TEDS |
 | --- | :---: | ---: | ---: | ---: | ---: |
-| `03_bordered_table_scan.pdf` | 1.0000 / 1.0000 / 0.9912 | 0.0000 | 0.0000 | 0.0000 | 0.0000 |
+| `03_bordered_table_scan.pdf` | 1.0000 / 1.0000 / 1.0000 | 0.0000 | 0.0000 | 0.0000 | 0.0000 |
 | `04_borderless_table_scan.pdf` | 1.0000 / 1.0000 / 1.0000 | 0.7433 | 0.0000 | 0.0000 | 0.0000 |
 | `attention_p10_scan.pdf` | 1.0000 / 0.9989 / 0.9992 | 0.7458 | 0.0000 | 0.0000 | 0.0000 |
 | `attention_p10_skew3_5_scan.pdf` | 1.0000 / 0.9938 / 0.9954 | 0.0000 | 0.0000 | 0.0000 | 0.0000 |
-| `employment.png` | 0.8889 / 0.8598 / 0.7805 | n/a | n/a | 0.0000 | 0.0000 |
+| `employment.png` | 0.8889 / 0.8530 / 0.7750 | n/a | n/a | 0.0000 | 0.0000 |
 | `ports.png` | 1.0000 / 0.9807 / 0.9864 | n/a | n/a | 0.0000 | 0.0000 |
 
-전체 6종(스캔 PDF 4종 + PNG 크롭 2종) 평균: Parse Everything (`OCR + TATR + PP-OCRv5`)는 `GriTS_Top = 0.9815`, `GriTS_Con = 0.9722`, 평균 `TEDS = 0.9588`(평균 `3,484 ms`)이며, Parse Everything (`OCR only`)와 `markitdown` 0.1.10은 모두 `0.0000`(평균 `1,285 ms`, `18 ms`)입니다.
+전체 6종(스캔 PDF 4종 + PNG 크롭 2종) 평균: Parse Everything (`OCR + TATR + PP-OCRv5`)는 `GriTS_Top = 0.9815`, `GriTS_Con = 0.9711`, 평균 `TEDS = 0.9593`(평균 `2,729 ms`)이며, Parse Everything (`OCR only`)와 `markitdown` 0.1.10은 모두 `0.0000`(평균 `1,152 ms`, `18 ms`)입니다.
 
 </details>
 
@@ -252,12 +252,12 @@ TEDS 격차의 대부분은 `04_borderless_table.pdf`(`1.000` vs `0.860 / 0.821 
 | 표 셀 문자열 (`/ 853`) | 674 | 564 | 667 |
 | 읽기 순서 (`/ 448`) | 98 | 93 | 24 |
 
-별도 `reading_text` 추출기를 사용하면 읽기 순서 통과가 `98`에서 `115`로, 스캔 68쪽에 영문 OCR을 켜면 `129`로 상승했습니다.
+동일한 148쪽 읽기 순서 검사(448건)에서 N-단 수직 거터 탐지와 유니코드 하이픈 결합을 적용해 `fast-pdf`(OCR 미사용)는 `98`에서 `130`으로, 별도 `reading_text` 추출기는 원문 `170`(스캔 68쪽 영문 OCR 포함 `185`, 두 구문 검출 시 순서 정확도 `185 / 191 = 96.9%`, [`benchmarks/results/reading_text.json`](benchmarks/results/reading_text.json))으로 향상되었습니다.
 
 ### 기타 기록된 평가
 
 - 실제 공개 영문 PDF(`Attention`, `BERT`, `Docling`, `NOAA CO-OPS`, `NOAA NDBC`, `NIST AI RMF`, `NIST SP 800-218 SSDF`, `IRS 1040`, 총 153쪽): [`benchmarks/results/EXPANDED_VALIDATION.md`](benchmarks/results/EXPANDED_VALIDATION.md). ACL Anthology, arXiv, IRS 양식 123건(1,925쪽) 별도 스윕: [`benchmarks/results/PUBLIC_PDF_COMPARISON.md`](benchmarks/results/PUBLIC_PDF_COMPARISON.md).
-- 이미지 표 평가(2배 PNG 50쪽, Table Transformer + 셀 OCR): 영문 개발셋 `137 / 139` 셀 텍스트(관계 포함 `130 / 139`), 미공개 홀드아웃 `90 / 116`(관계 포함 `80 / 116`) — [`benchmarks/results/english_cells.json`](benchmarks/results/english_cells.json). 한국어 재무표 결과: [`benchmarks/results/korean_images.json`](benchmarks/results/korean_images.json).
+- 이미지 표 평가(2배 PNG 50쪽, Table Transformer + 셀 OCR): 기준 개발셋 `137 / 139`(관계 `130 / 139`), 미공개 홀드아웃 `90 / 116`(관계 `80 / 116`, [`benchmarks/results/english_cells.json`](benchmarks/results/english_cells.json)). 비패딩 스레드 병렬 ONNX + MPS + Apple Vision 셀 너비 가드 적용 후 미공개 홀드아웃은 `92 / 116`(관계 `85 / 116`), `1.42초/쪽`(`5.67초/쪽` 대비 `4.0배` 단축)을 기록했습니다. 한국어 재무표 결과: [`benchmarks/results/korean_images.json`](benchmarks/results/korean_images.json).
 - 검증 함정 및 처리량: 손상/함정 케이스 `8 / 8`건 모두 `human_review`로 라우팅(오승인 `0.0%`), 100쪽 표 스트레스 PDF `0.39초` 처리([`benchmarks/results/four_criteria_results.json`](benchmarks/results/four_criteria_results.json)).
 - 사람 라벨 파일럿(LLM judge Spearman `ρ = +0.73`, 종합 점수 `+0.69`): [`golden/PILOT_FINDINGS.md`](golden/PILOT_FINDINGS.md). 영문 문서와 예시는 [`README.md`](README.md)에 있습니다.
 

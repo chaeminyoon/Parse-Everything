@@ -1342,45 +1342,167 @@ def _flatten_merged_table_rows(
     return non_empty_rows
 
 
+def _find_column_gutters(
+    elements: list[tuple[float, float, float, float, str, str]],
+    page_width: float,
+) -> list[float]:
+    """Detect 1 (2-column) or 2 (3-column) vertical gutters on a page.
+
+    Supports symmetric 2-column, asymmetric 2-column, and 3-column layouts while
+    ignoring full-width spanning bands and narrow edge stamps.
+    """
+    if page_width <= 0 or len(elements) < 4:
+        return []
+
+    narrow = [
+        item
+        for item in elements
+        if 0.0 < (item[3] - item[1]) < page_width * 0.56
+        and item[1] < page_width * 0.92
+        and item[3] > page_width * 0.08
+    ]
+    if len(narrow) < 4:
+        return []
+
+    n_bins = 200
+    lo_x = page_width * 0.22
+    hi_x = page_width * 0.78
+    step = (hi_x - lo_x) / n_bins
+    if step <= 0:
+        return []
+
+    max_cross = max(0, int(len(narrow) * 0.04))
+    open_xs: list[float] = []
+    for idx in range(n_bins + 1):
+        cx = lo_x + idx * step
+        crossings = sum(1 for item in narrow if item[1] < cx - 2.0 and item[3] > cx + 2.0)
+        if crossings <= max_cross:
+            open_xs.append(cx)
+
+    if not open_xs:
+        return []
+
+    # Group contiguous open x-positions into candidate gutter intervals
+    intervals: list[tuple[float, float]] = []
+    start = prev = open_xs[0]
+    for cx in open_xs[1:]:
+        if cx - prev > step * 1.5:
+            intervals.append((start, prev))
+            start = cx
+        prev = cx
+    intervals.append((start, prev))
+
+    # Keep candidate gutter midpoints with clear separation
+    candidates = [((a + b) * 0.5, b - a) for a, b in intervals if (b - a) >= max(2.0, page_width * 0.005)]
+    if not candidates:
+        return []
+
+    def _bands_valid(cuts: list[float]) -> bool:
+        tol = max(4.0, page_width * 0.01)
+        buckets: list[list[tuple[float, float, float, float, str, str]]] = [
+            [] for _ in range(len(cuts) + 1)
+        ]
+        for item in narrow:
+            _y0, x0, _y1, x1, _k, _c = item
+            if any(x0 < cut - tol and x1 > cut + tol for cut in cuts):
+                continue
+            mid = (x0 + x1) * 0.5
+            col_idx = sum(1 for cut in cuts if mid > cut)
+            buckets[col_idx].append(item)
+        if any(len(b) < 2 for b in buckets):
+            return False
+        for a, b in zip(buckets, buckets[1:]):
+            a_min, a_max = min(i[0] for i in a), max(i[2] for i in a)
+            b_min, b_max = min(i[0] for i in b), max(i[2] for i in b)
+            overlap = min(a_max, b_max) - max(a_min, b_min)
+            min_span = max(1.0, min(a_max - a_min, b_max - b_min))
+            if overlap <= 0.15 * min_span or overlap < 20.0:
+                return False
+        return True
+
+    # Prefer a valid 3-column layout (2 gutters separated by >= 0.22 * page_width)
+    best_pair: tuple[float, list[float]] | None = None
+    for i in range(len(candidates)):
+        for j in range(i + 1, len(candidates)):
+            c1, w1 = candidates[i]
+            c2, w2 = candidates[j]
+            if (c2 - c1) < page_width * 0.22:
+                continue
+            if _bands_valid([c1, c2]):
+                score = (w1 + w2) - abs((c1 / page_width) - 0.34) * 20.0 - abs((c2 / page_width) - 0.66) * 20.0
+                if best_pair is None or score > best_pair[0]:
+                    best_pair = (score, [c1, c2])
+    if best_pair is not None:
+        return best_pair[1]
+
+    # Otherwise choose the best single gutter (2-column, symmetric or asymmetric)
+    best_single: tuple[float, float] | None = None
+    for c1, w1 in candidates:
+        if not (page_width * 0.28 <= c1 <= page_width * 0.72):
+            continue
+        if _bands_valid([c1]):
+            score = w1 - abs(c1 - page_width * 0.5) * 0.15
+            if best_single is None or score > best_single[0]:
+                best_single = (score, c1)
+    if best_single is not None:
+        return [best_single[1]]
+    return []
+
+
 def _order_page_elements(
     elements: list[tuple[float, float, float, float, str, str]],
     *,
     page_width: float,
     is_multicolumn: bool,
 ) -> list[tuple[float, float, float, float, str, str]]:
-    """Sort elements in natural reading order (multi-column aware).
+    """Sort elements in natural reading order (2-column and 3-column aware).
 
     Each item is ``(y0, x0, y1, x1, kind, content)``.
-    On 2-column pages, full-width header bands come first, then left-column blocks
-    top-to-bottom, then right-column blocks top-to-bottom, then bottom full-width bands.
+    On multi-column pages, full-width header bands come first, then column blocks
+    left-to-right (top-to-bottom within each column), preserving any mid-page
+    full-width dividers as horizontal bands, then bottom full-width bands.
     """
     if not elements:
         return []
-    if not is_multicolumn or page_width <= 0:
+    if page_width <= 0:
         return sorted(elements, key=lambda item: (round(item[0], 1), item[1]))
 
-    mid_x = page_width * 0.5
-    gutter_lo = page_width * 0.44
-    gutter_hi = page_width * 0.56
+    cuts = _find_column_gutters(elements, page_width) if is_multicolumn else []
+    if not is_multicolumn:
+        return sorted(elements, key=lambda item: (round(item[0], 1), item[1]))
+    if not cuts:
+        cuts = [page_width * 0.5]
 
-    left_col: list[tuple[float, float, float, float, str, str]] = []
-    right_col: list[tuple[float, float, float, float, str, str]] = []
+    tol = max(4.0, page_width * 0.01) if len(cuts) > 1 else page_width * 0.06
+    columns: list[list[tuple[float, float, float, float, str, str]]] = [
+        [] for _ in range(len(cuts) + 1)
+    ]
     spanning: list[tuple[float, float, float, float, str, str]] = []
 
     for item in elements:
-        y0, x0, y1, x1, _kind, _content = item
-        if x1 <= gutter_hi:
-            left_col.append(item)
-        elif x0 >= gutter_lo:
-            right_col.append(item)
+        _y0, x0, _y1, x1, _kind, _content = item
+        if len(cuts) == 1:
+            cut = cuts[0]
+            if x1 <= cut + tol:
+                columns[0].append(item)
+            elif x0 >= cut - tol:
+                columns[1].append(item)
+            else:
+                spanning.append(item)
         else:
-            spanning.append(item)
+            if any(x0 < cut - tol and x1 > cut + tol for cut in cuts):
+                spanning.append(item)
+            else:
+                mid = (x0 + x1) * 0.5
+                col_idx = sum(1 for cut in cuts if mid > cut)
+                columns[col_idx].append(item)
 
-    if not left_col or not right_col:
+    non_empty_cols = [col for col in columns if col]
+    if len(non_empty_cols) < 2:
         return sorted(elements, key=lambda item: (round(item[0], 1), item[1]))
 
-    col_top = min(min(i[0] for i in left_col), min(i[0] for i in right_col))
-    col_bottom = max(max(i[2] for i in left_col), max(i[2] for i in right_col))
+    col_top = min(min(i[0] for i in col) for col in non_empty_cols)
+    col_bottom = max(max(i[2] for i in col) for col in non_empty_cols)
 
     top_span = sorted([i for i in spanning if i[0] <= col_top + 4.0], key=lambda i: (i[0], i[1]))
     mid_span = sorted(
@@ -1389,8 +1511,7 @@ def _order_page_elements(
     )
     bot_span = sorted([i for i in spanning if i[0] >= col_bottom - 4.0], key=lambda i: (i[0], i[1]))
 
-    left_sorted = sorted(left_col, key=lambda i: (round(i[0], 1), i[1]))
-    right_sorted = sorted(right_col, key=lambda i: (round(i[0], 1), i[1]))
+    sorted_cols = [sorted(col, key=lambda i: (round(i[0], 1), i[1])) for col in non_empty_cols]
 
     # If a full-width element splits the page vertically in the middle, preserve bands.
     if mid_span:
@@ -1398,16 +1519,20 @@ def _order_page_elements(
         band_y = -1e9
         for divider in mid_span:
             div_y = divider[0]
-            ordered.extend(i for i in left_sorted if band_y <= i[0] < div_y)
-            ordered.extend(i for i in right_sorted if band_y <= i[0] < div_y)
+            for col in sorted_cols:
+                ordered.extend(i for i in col if band_y <= i[0] < div_y)
             ordered.append(divider)
             band_y = div_y
-        ordered.extend(i for i in left_sorted if i[0] >= band_y)
-        ordered.extend(i for i in right_sorted if i[0] >= band_y)
+        for col in sorted_cols:
+            ordered.extend(i for i in col if i[0] >= band_y)
         ordered.extend(bot_span)
         return ordered
 
-    return [*top_span, *left_sorted, *right_sorted, *bot_span]
+    ordered = list(top_span)
+    for col in sorted_cols:
+        ordered.extend(col)
+    ordered.extend(bot_span)
+    return ordered
 
 
 _FAST_LIST_LINE_RE = re.compile(r"^(?:[-*•·◦▪●■○◆▸►]\s*|\d+[.)]\s+)")
@@ -1420,13 +1545,13 @@ _CAPTION_LINE_RE = re.compile(r"^(?:<\s*(?:표|그림)\s*\d+|(?:표|그림|table
 _KOREAN_SECTION_HEADING_RE = re.compile(
     r"^(?:제\s*\d+\s*장|□\s*부록|[ⅠⅡⅢⅣⅤⅥⅦⅧⅨⅩ]+\.\s+|\d+\.\d+(?:\.\d+)?\s+[가-힣A-Za-z])"
 )
-_DEHYPHEN_RE = re.compile(r"([A-Za-z]{2,})-\s+([a-z]{2,})")
+_DEHYPHEN_RE = re.compile(r"([^\W\d_]{2,})[-‐‑]\s+([^\W\d_]{2,})")
 
 
 def _dehyphenate_join(lines: list[str]) -> str:
     if not lines:
         return ""
-    joined = " ".join(lines).strip()
+    joined = " ".join(lines).replace("\u00ad", "").strip()
     return _DEHYPHEN_RE.sub(r"\1\2", joined)
 
 

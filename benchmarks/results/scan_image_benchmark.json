@@ -5,18 +5,18 @@
       "file": "03_bordered_table_scan.pdf",
       "engines": {
         "parse_everything_tatr": {
-          "elapsed_ms": 5831.9,
+          "elapsed_ms": 5250.1,
           "decision": "human_review",
           "promoted_tables": 1,
           "grits_top": 1.0,
           "grits_con": 1.0,
           "grits_md_con": 1.0,
-          "teds": 0.9912,
+          "teds": 1.0,
           "tables_found": 1,
-          "cer": 0.3805
+          "cer": 0.374
         },
         "parse_everything_ocr_only": {
-          "elapsed_ms": 733.6,
+          "elapsed_ms": 607.2,
           "decision": "human_review",
           "grits_top": 0.0,
           "grits_con": 0.0,
@@ -26,7 +26,7 @@
           "cer": 0.4407
         },
         "pymupdf4llm": {
-          "elapsed_ms": 1087.0,
+          "elapsed_ms": 849.8,
           "grits_top": 0.0,
           "grits_con": 0.0,
           "grits_md_con": 0.0,
@@ -35,7 +35,7 @@
           "cer": 0.4163
         },
         "opendataloader_pdf": {
-          "elapsed_ms": 701.0,
+          "elapsed_ms": 535.9,
           "grits_top": 0.0,
           "grits_con": 0.0,
           "grits_md_con": 0.0,
@@ -44,7 +44,7 @@
           "cer": 0.9951
         },
         "markitdown": {
-          "elapsed_ms": 23.1,
+          "elapsed_ms": 26.3,
           "grits_top": 0.0,
           "grits_con": 0.0,
           "grits_md_con": 0.0,
@@ -59,7 +59,7 @@
       "file": "04_borderless_table_scan.pdf",
       "engines": {
         "parse_everything_tatr": {
-          "elapsed_ms": 2421.0,
+          "elapsed_ms": 1379.4,
           "decision": "human_review",
           "promoted_tables": 1,
           "grits_top": 1.0,
@@ -70,7 +70,7 @@
           "cer": 0.0
         },
         "parse_everything_ocr_only": {
-          "elapsed_ms": 809.9,
+          "elapsed_ms": 582.6,
           "decision": "human_review",
           "grits_top": 0.0,
           "grits_con": 0.0,
@@ -80,7 +80,7 @@
           "cer": 0.0018
         },
         "pymupdf4llm": {
-          "elapsed_ms": 1453.2,
+          "elapsed_ms": 854.0,
           "grits_top": 0.8333,
           "grits_con": 0.8182,
           "grits_md_con": 0.8182,
@@ -89,7 +89,7 @@
           "cer": 0.0055
         },
         "opendataloader_pdf": {
-          "elapsed_ms": 594.0,
+          "elapsed_ms": 419.9,
           "grits_top": 0.0,
           "grits_con": 0.0,
           "grits_md_con": 0.0,
@@ -98,7 +98,7 @@
           "cer": 0.9963
         },
         "markitdown": {
-          "elapsed_ms": 23.9,
+          "elapsed_ms": 18.8,
           "grits_top": 0.0,
           "grits_con": 0.0,
           "grits_md_con": 0.0,
@@ -113,7 +113,7 @@
       "file": "attention_p10_scan.pdf",
       "engines": {
         "parse_everything_tatr": {
-          "elapsed_ms": 4550.0,
+          "elapsed_ms": 2722.2,
           "decision": "human_review",
           "promoted_tables": 1,
           "grits_top": 1.0,
@@ -123,7 +123,7 @@
           "tables_found": 1
         },
         "parse_everything_ocr_only": {
-          "elapsed_ms": 2213.2,
+          "elapsed_ms": 1579.0,
           "decision": "human_review",
           "grits_top": 0.0,
           "grits_con": 0.0,
@@ -132,7 +132,7 @@
           "tables_found": 0
         },
         "pymupdf4llm": {
-          "elapsed_ms": 2374.9,
+          "elapsed_ms": 1897.0,
           "grits_top": 0.7952,
           "grits_con": 0.6661,
           "grits_md_con": 0.6661,
@@ -140,7 +140,7 @@
           "tables_found": 1
         },
         "opendataloader_pdf": {
-          "elapsed_ms": 376.8,
+          "elapsed_ms": 428.4,
           "grits_top": 0.0,
           "grits_con": 0.0,
           "grits_md_con": 0.0,
@@ -148,7 +148,7 @@
           "tables_found": 0
         },
         "markitdown": {
-          "elapsed_ms": 19.9,
+          "elapsed_ms": 22.2,
           "grits_top": 0.0,
           "grits_con": 0.0,
           "grits_md_con": 0.0,
@@ -162,7 +162,7 @@
       "file": "attention_p10_skew3_5_scan.pdf",
       "engines": {
         "parse_everything_tatr": {
-          "elapsed_ms": 3447.7,
+          "elapsed_ms": 3346.9,
           "decision": "human_review",
           "promoted_tables": 1,
           "grits_top": 1.0,
@@ -172,7 +172,7 @@
           "tables_found": 1
         },
         "parse_everything_ocr_only": {
-          "elapsed_ms": 1683.6,
+          "elapsed_ms": 1809.2,
           "decision": "human_review",
           "grits_top": 0.0,
           "grits_con": 0.0,
@@ -181,7 +181,7 @@
           "tables_found": 0
         },
         "pymupdf4llm": {
-          "elapsed_ms": 1710.0,
+          "elapsed_ms": 1801.5,
           "grits_top": 0.0,
           "grits_con": 0.0,
           "grits_md_con": 0.0,
@@ -189,7 +189,7 @@
           "tables_found": 0
         },
         "opendataloader_pdf": {
-          "elapsed_ms": 407.5,
+          "elapsed_ms": 430.6,
           "grits_top": 0.0,
           "grits_con": 0.0,
           "grits_md_con": 0.0,
@@ -197,7 +197,7 @@
           "tables_found": 0
         },
         "markitdown": {
-          "elapsed_ms": 21.8,
+          "elapsed_ms": 21.4,
           "grits_top": 0.0,
           "grits_con": 0.0,
           "grits_md_con": 0.0,
@@ -211,64 +211,17 @@
       "file": "employment.png",
       "engines": {
         "parse_everything_tatr": {
-          "elapsed_ms": 2114.2,
+          "elapsed_ms": 1589.9,
           "decision": "human_review",
           "promoted_tables": 1,
           "grits_top": 0.8889,
-          "grits_con": 0.8598,
-          "grits_md_con": 0.8598,
-          "teds": 0.7805,
+          "grits_con": 0.853,
+          "grits_md_con": 0.853,
+          "teds": 0.775,
           "tables_found": 1
         },
         "parse_everything_ocr_only": {
-          "elapsed_ms": 862.9,
-          "decision": "human_review",
-          "grits_top": 0.0,
-          "grits_con": 0.0,
-          "grits_md_con": 0.0,
-          "teds": 0.0,
-          "tables_found": 0
-        },
-        "pymupdf4llm": {
-          "unsupported": true,
-          "grits_top": 0.0,
-          "grits_con": 0.0,
-          "teds": 0.0,
-          "tables_found": 0
-        },
-        "opendataloader_pdf": {
-          "unsupported": true,
-          "grits_top": 0.0,
-          "grits_con": 0.0,
-          "teds": 0.0,
-          "tables_found": 0
-        },
-        "markitdown": {
-          "elapsed_ms": 8.3,
-          "grits_top": 0.0,
-          "grits_con": 0.0,
-          "grits_md_con": 0.0,
-          "teds": 0.0,
-          "tables_found": 0
-        }
-      }
-    },
-    "ko_ports_png": {
-      "label": "Real Korean Merged-Header Crop (ports.png, 4x7)",
-      "file": "ports.png",
-      "engines": {
-        "parse_everything_tatr": {
-          "elapsed_ms": 2540.6,
-          "decision": "human_review",
-          "promoted_tables": 1,
-          "grits_top": 1.0,
-          "grits_con": 0.9807,
-          "grits_md_con": 0.9807,
-          "teds": 0.9864,
-          "tables_found": 1
-        },
-        "parse_everything_ocr_only": {
-          "elapsed_ms": 1404.7,
+          "elapsed_ms": 869.5,
           "decision": "human_review",
           "grits_top": 0.0,
           "grits_con": 0.0,
@@ -299,32 +252,79 @@
           "tables_found": 0
         }
       }
+    },
+    "ko_ports_png": {
+      "label": "Real Korean Merged-Header Crop (ports.png, 4x7)",
+      "file": "ports.png",
+      "engines": {
+        "parse_everything_tatr": {
+          "elapsed_ms": 2085.7,
+          "decision": "human_review",
+          "promoted_tables": 1,
+          "grits_top": 1.0,
+          "grits_con": 0.9807,
+          "grits_md_con": 0.9807,
+          "teds": 0.9864,
+          "tables_found": 1
+        },
+        "parse_everything_ocr_only": {
+          "elapsed_ms": 1466.3,
+          "decision": "human_review",
+          "grits_top": 0.0,
+          "grits_con": 0.0,
+          "grits_md_con": 0.0,
+          "teds": 0.0,
+          "tables_found": 0
+        },
+        "pymupdf4llm": {
+          "unsupported": true,
+          "grits_top": 0.0,
+          "grits_con": 0.0,
+          "teds": 0.0,
+          "tables_found": 0
+        },
+        "opendataloader_pdf": {
+          "unsupported": true,
+          "grits_top": 0.0,
+          "grits_con": 0.0,
+          "teds": 0.0,
+          "tables_found": 0
+        },
+        "markitdown": {
+          "elapsed_ms": 8.6,
+          "grits_top": 0.0,
+          "grits_con": 0.0,
+          "grits_md_con": 0.0,
+          "teds": 0.0,
+          "tables_found": 0
+        }
+      }
     }
   },
   "aggregate_scanned_pdfs": {
     "parse_everything_tatr": {
       "mean_grits_top": 1.0,
       "mean_grits_con": 0.9982,
-      "mean_teds": 0.9964,
-      "mean_ms": 4062.6
+      "mean_teds": 0.9987,
+      "mean_ms": 3174.7
     },
     "parse_everything_ocr_only": {
       "mean_grits_top": 0.0,
       "mean_grits_con": 0.0,
       "mean_teds": 0.0,
-      "mean_ms": 1360.1
+      "mean_ms": 1144.5
     },
     "pymupdf4llm": {
       "mean_grits_top": 0.4071,
       "mean_grits_con": 0.3711,
       "mean_teds": 0.3723,
-      "mean_ms": 1656.3
+      "mean_ms": 1350.6
     },
     "opendataloader_pdf": {
       "mean_grits_top": 0.0,
       "mean_grits_con": 0.0,
       "mean_teds": 0.0,
-      "mean_ms": 519.8
+      "mean_ms": 453.7
     },
     "markitdown": {
       "mean_grits_top": 0.0,
@@ -336,21 +336,21 @@
   "aggregate_all_scan_and_images": {
     "parse_everything_tatr": {
       "mean_grits_top": 0.9815,
-      "mean_grits_con": 0.9722,
-      "mean_teds": 0.9588,
-      "mean_ms": 3484.2
+      "mean_grits_con": 0.9711,
+      "mean_teds": 0.9593,
+      "mean_ms": 2729.0
     },
     "parse_everything_ocr_only": {
       "mean_grits_top": 0.0,
       "mean_grits_con": 0.0,
       "mean_teds": 0.0,
-      "mean_ms": 1284.6
+      "mean_ms": 1152.3
     },
     "markitdown": {
       "mean_grits_top": 0.0,
       "mean_grits_con": 0.0,
       "mean_teds": 0.0,
-      "mean_ms": 17.6
+      "mean_ms": 17.7
     }
   }
 }
