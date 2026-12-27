@@ -7,7 +7,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import fitz
-from PIL import Image
+import pytest
 
 from parsing_agent import caspian_ocr, cli, image_tables, ocr, page_reparse
 from parsing_agent.config import WorkflowConfig
@@ -24,7 +24,9 @@ def _make_blank_pdf(path: Path, text: str = "") -> Path:
 
 
 def _make_png(path: Path) -> Path:
-    Image.new("RGB", (240, 120), color=(255, 255, 255)).save(path)
+    pix = fitz.Pixmap(fitz.csRGB, fitz.IRect(0, 0, 240, 120), False)
+    pix.clear_with(255)
+    pix.save(str(path))
     return path
 
 
@@ -46,9 +48,8 @@ def test_caspian_normalize_and_table_word_centers() -> None:
     assert norm["mean_confidence"] == 0.71
     assert norm["low_confidence_word_ratio"] == 0.5
 
-    img = Image.new("RGB", (120, 60), color=(255, 255, 255))
     with patch.object(caspian_ocr, "read_image_with_caspian", return_value=norm):
-        centers = caspian_ocr.read_table_words_with_caspian(img)
+        centers = caspian_ocr.read_table_words_with_caspian(object())
     assert centers == [(30.0, 30.0, "Hello"), (80.0, 30.0, "world")]
 
 
@@ -201,6 +202,7 @@ def test_vision_retry_accepts_scanned_pdf_with_numbers_but_guards_native(tmp_pat
 
 
 def test_image_tables_caspian_backend_and_fallback(tmp_path: Path) -> None:
+    pytest.importorskip("PIL")
     img_path = _make_png(tmp_path / "tbl.png")
     fake_det = [("table", 0.95, [10.0, 10.0, 220.0, 110.0])]
     fake_struct = [
@@ -395,6 +397,7 @@ def test_image_tables_vlm_backend_otsl_html_markdown_and_fallback(tmp_path: Path
     assert md_tbl["cells"][3]["text"] == "93.1%"
 
     # Integrated analyze(..., ocr_backend="vlm") with mocked VLM crop call
+    pytest.importorskip("PIL")
     with (
         patch.object(image_tables, "_predict", return_value=fake_det),
         patch.object(image_tables, "_ocr_table_crop_with_vlm", return_value=html_tbl),

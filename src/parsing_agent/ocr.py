@@ -1343,24 +1343,16 @@ def run_caspian_ocr(
         ocr_page_count = 1
         if input_path.suffix.lower() == ".pdf":
             import fitz
-            from PIL import Image
 
             with TemporaryDirectory(prefix="parsing_agent_caspian_pdf_") as tmp_dir:
                 with fitz.open(input_path) as doc:
                     ocr_page_count = len(doc)
                     for idx, page in enumerate(doc, start=1):
                         png_path = Path(tmp_dir) / f"page_{idx}.png"
-                        pix = page.get_pixmap(matrix=fitz.Matrix(2, 2), alpha=False)
+                        rect = page.rect
+                        scale = min(2.0, 1800.0 / max(rect.width, rect.height, 1.0))
+                        pix = page.get_pixmap(matrix=fitz.Matrix(scale, scale), alpha=False)
                         pix.save(str(png_path))
-                        with Image.open(png_path) as img:
-                            w, h = img.size
-                            if max(w, h) > 1800:
-                                scale = 1800 / max(w, h)
-                                img = img.resize(
-                                    (int(w * scale), int(h * scale)),
-                                    Image.Resampling.LANCZOS,
-                                )
-                                img.save(png_path)
                         page_res = read_path_with_caspian(
                             png_path, precision=precision, threads=threads
                         )
@@ -1528,21 +1520,13 @@ def run_vlm_ocr(
             png_path = Path(tmp_dir) / "vlm_input.png"
             if input_path.suffix.lower() == ".pdf":
                 import fitz
-                from PIL import Image
 
                 with fitz.open(input_path) as doc:
                     page = doc[0]
-                    pix = page.get_pixmap(matrix=fitz.Matrix(2, 2), alpha=False)
+                    rect = page.rect
+                    scale = min(2.0, 1800.0 / max(rect.width, rect.height, 1.0))
+                    pix = page.get_pixmap(matrix=fitz.Matrix(scale, scale), alpha=False)
                     pix.save(str(png_path))
-                with Image.open(png_path) as img:
-                    w, h = img.size
-                    if max(w, h) > 1800:
-                        scale = 1800 / max(w, h)
-                        img = img.resize(
-                            (int(w * scale), int(h * scale)),
-                            Image.Resampling.LANCZOS,
-                        )
-                        img.save(png_path)
                 image_bytes = png_path.read_bytes()
                 mime = "image/png"
             else:
