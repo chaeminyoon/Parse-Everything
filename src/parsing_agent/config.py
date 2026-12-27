@@ -58,6 +58,12 @@ class WorkflowConfig:
     ocr_vlm_timeout_seconds: float = field(
         default_factory=lambda: float(os.getenv("PARSING_AGENT_OCR_VLM_TIMEOUT_SECONDS", "60"))
     )
+    caspian_precision: str = field(
+        default_factory=lambda: os.getenv("PARSING_AGENT_CASPIAN_PRECISION", "balanced")
+    )
+    caspian_threads: int = field(
+        default_factory=lambda: int(os.getenv("PARSING_AGENT_CASPIAN_THREADS", "4"))
+    )
     result_cache_enabled: bool = field(
         default_factory=lambda: _env_flag("PARSING_AGENT_RESULT_CACHE_ENABLED", False)
     )
@@ -254,6 +260,9 @@ class WorkflowConfig:
     image_table_max_tables: int = 10
     image_table_ocr_lang: str | None = field(
         default_factory=lambda: os.getenv("PARSING_AGENT_IMAGE_TABLE_OCR_LANG") or None
+    )
+    image_table_ocr_backend: str = field(
+        default_factory=lambda: os.getenv("PARSING_AGENT_IMAGE_TABLE_OCR_BACKEND", "default")
     )
     image_table_inline_recovery: bool = field(
         default_factory=lambda: _env_flag("PARSING_AGENT_IMAGE_TABLE_INLINE_RECOVERY", True)

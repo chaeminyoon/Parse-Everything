@@ -227,7 +227,12 @@ On the same 148 reading-order pages (448 checks), N-column gutter detection and 
 ### Other recorded evaluations
 
 - Real public English PDFs (`Attention`, `BERT`, `Docling`, `NOAA CO-OPS`, `NOAA NDBC`, `NIST AI RMF`, `NIST SP 800-218 SSDF`, `IRS 1040`, 153 pages total): [`benchmarks/results/EXPANDED_VALIDATION.md`](benchmarks/results/EXPANDED_VALIDATION.md). A separate 123-PDF (1,925-page) sweep of ACL Anthology, arXiv, and IRS forms is in [`benchmarks/results/PUBLIC_PDF_COMPARISON.md`](benchmarks/results/PUBLIC_PDF_COMPARISON.md).
-- Image tables (Table Transformer + English cell OCR on 50 pages rendered at 2x PNG): baseline `137 / 139` cell (`130 / 139` relations) on dev and `90 / 116` (`80 / 116` relations) on unseen holdout ([`benchmarks/results/english_cells.json`](benchmarks/results/english_cells.json)); with unpadded thread-parallel ONNX + MPS + Apple Vision cell-width guards, unseen holdout reached `92 / 116` cell (`85 / 116` relations) at `1.42 s/page` (`4.0x` faster than `5.67 s/page`).
+- Image tables (Table Transformer + cell OCR on `allenai/olmOCR-bench`, 25 unseen holdout pages / 116 relation checks, rendered at 2x PNG; full 10-model sweep in [`benchmarks/results/wild_vlm_ocr_benchmark.json`](benchmarks/results/wild_vlm_ocr_benchmark.json)):
+  - Local CPU/MPS (`TATR + PP-OCRv5`, MIT default): `92 / 116` cell (`79.3%`), `85 / 116` linked (`73.3%`), `1.46 s/page` median (`4.0x` faster than `5.67 s/page` baseline; dev set `137 / 139`, [`benchmarks/results/english_cells.json`](benchmarks/results/english_cells.json)).
+  - Local CPU opt-in (`--image-table-ocr-backend caspian`, 40 MB ONNX): `95 / 116` cell (`81.9%`), `88 / 116` linked (`75.9%`), `0.51 s/page` median.
+  - GPU vLLM / Ollama opt-in (`--image-table-ocr-backend vlm`, RTX 3090 24 GB): `TATR + PaddleOCR-VL-1.5` (0.9B BF16, Apache-2.0) `101 / 116` (`87.1%`) / `96 / 116` (`82.8%`) at `1.96 s/page`; `qwen3.6:35b` `105 / 116` (`90.5%`) crop / `95 / 116` (`81.9%`) linked full-page at `4.01–4.14 s/page`; `TATR + LightOnOCR-2-1B` (1B BF16, Apache-2.0) `108 / 116` (`93.1%`) / `105 / 116` (`90.5%`) at `3.90 s/page`; `chandra-ocr-2` full-page `110 / 116` (`94.8%`) / `106 / 116` (`91.4%`) at `21.11 s/page`.
+  - Cross-check strict-agreement auto-accept: `TATR + Caspian ∩ LightOnOCR-2-1B` agreed on `12 / 25` pages at `96.3%` cell / `96.3%` linked (`52 / 54`); `PaddleOCR-VL-1.5 ∩ chandra-ocr-2` agreed on `19 / 25` pages at `97.4%` cell / `96.1%` linked (`74 / 76`).
+- Historical degraded scans (`olmOCR-bench` `old_scans`, 25 pages / 133 strict 0-diff checks; [`benchmarks/results/wild_vlm_ocr_benchmark.json`](benchmarks/results/wild_vlm_ocr_benchmark.json)): local Tesseract `27 / 133` (`20.3%`, `1.14 s/page`) vs VLM escalation via `--ocr-vlm-base-url` with `glm-ocr` (`54 / 133`, `40.6%`, `3.35 s/page`), `gemma4:latest` (`57 / 133`, `42.9%`, `3.58 s/page`), `qwen3-vl:8b-instruct` (`57 / 133`, `42.9%`, `5.22 s/page`), `LightOnOCR-2-1B` (`60 / 133`, `45.1%`, `2.63 s/page`), and `chandra-ocr-2` (`60 / 133`, `45.1%`, `8.59 s/page`).
 - Verification traps and throughput: `8 / 8` corrupted/trap cases routed to `human_review` (`0.0%` false auto-accept); 100-page table stress PDF parsed in `0.39 s` ([`benchmarks/results/four_criteria_results.json`](benchmarks/results/four_criteria_results.json)).
 - Human-labeled pilot (Spearman `rho = +0.73` for LLM judge, `+0.69` for total score): [`golden/PILOT_FINDINGS.md`](golden/PILOT_FINDINGS.md). Korean examples and benchmarks are in [`README.ko.md`](README.ko.md).
 
@@ -252,6 +257,7 @@ uv run parsing-agent path/to/paper.pdf --output-dir outputs/demo
 uv run parsing-agent docs/*.pdf --workers 4 --cache
 uv run --extra mac-ocr parsing-agent scan.png --ocr-languages eng
 uv run --extra image-tables --extra cell-ocr parsing-agent scan.pdf --ocr --ocr-languages eng --image-table-models ~/.cache/parse-everything/tatr
+uv run --extra image-tables parsing-agent scan.pdf --ocr --ocr-provider caspian --image-table-models ~/.cache/parse-everything/tatr --image-table-ocr-backend vlm --ocr-vlm-base-url http://127.0.0.1:18000/v1 --ocr-vlm-model lightonai/LightOnOCR-2-1B
 uv run --extra mac-ocr parsing-agent scan.png --ocr-vlm-base-url http://localhost:8000/v1
 ```
 
@@ -289,11 +295,13 @@ Each run writes:
 | `--workers N` | Parallel worker count for batch parsing |
 | `--cache` | SHA-256 content-hash cache |
 | `--ocr` / `--no-ocr` | Force-enable or disable OCR (on by default for images) |
-| `--ocr-provider NAME` | `auto` (default), `apple-vision`, `tesseract`, `surya`, `vlm` |
+| `--ocr-provider NAME` | `auto` (default), `apple-vision`, `tesseract`, `surya`, `caspian` (opt-in), `vlm` |
 | `--ocr-languages LANGS` | Tesseract language packs (e.g. `eng`, `kor+eng`) |
 | `--image-table-models DIR` | Local Table Transformer + PP-OCRv5 directory for 2D scan/image table recovery |
 | `--image-table-ocr-lang LANG` | Optional OCR language override for `image_tables` (defaults to `--ocr-languages`) |
-| `--ocr-vlm-base-url URL` | OpenAI-compatible local VLM endpoint |
+| `--image-table-ocr-backend NAME` | `default` (MIT PP-OCRv5/Tesseract), `caspian` (opt-in CPU ONNX), or `vlm` (TATR crop + OpenAI-compatible VLM) |
+| `--ocr-vlm-base-url URL` | OpenAI-compatible local VLM endpoint (vLLM, Ollama, MLX-VLM) |
+| `--ocr-vlm-model MODEL` | VLM model name for `--ocr-vlm-base-url` (e.g. `lightonai/LightOnOCR-2-1B`, `PaddlePaddle/PaddleOCR-VL-1.5`, `qwen3.6:35b`, `datalab-to/chandra-ocr-2`) |
 | `--judge-model MODEL` | Optional LLM judge and visual table recovery (`OPENAI_API_KEY`) |
 
 ## Tests & License
@@ -305,4 +313,4 @@ uv run python benchmarks/run_scan_image_benchmark.py --ocr-provider tesseract
 uv run python benchmarks/run_production_benchmark.py
 ```
 
-[MIT](LICENSE)
+[MIT](LICENSE). Optional `caspian` backend weights (`pulse-ai/Caspian-OCR-Mini`) are opt-in and subject to the separate Pulse Open-Weights Model License v1.2; default MIT paths do not install or import it.

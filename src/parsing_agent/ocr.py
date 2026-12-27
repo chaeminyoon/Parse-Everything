@@ -23,11 +23,20 @@ from parsing_agent.filetype import is_image, is_pdf
 from parsing_agent.llm_usage import record_llm_call
 from parsing_agent.table_relations import repair_markdown
 
-SUPPORTED_OCR_PROVIDERS = frozenset({"auto", "apple-vision", "tesseract", "surya", "vlm"})
+SUPPORTED_OCR_PROVIDERS = frozenset({"auto", "apple-vision", "tesseract", "surya", "caspian", "vlm"})
 
 _HANGUL_RE = re.compile(r"[\uac00-\ud7a3]")
 _LATIN_RE = re.compile(r"[A-Za-z]")
 _ALNUM_RE = re.compile(r"[0-9A-Za-z\uac00-\ud7a3]")
+_THINK_RE = re.compile(r"<think>.*?</think>", re.DOTALL | re.IGNORECASE)
+_HTML_TABLE_RE = re.compile(r"<table\b[^>]*>.*?</table>", re.DOTALL | re.IGNORECASE)
+_OTSL_TOKEN_RE = re.compile(r"<(fcel|ecel|lcel|ucel|xcel|nl)>")
+_CHANDRA_HTML_PROMPT = (
+    "OCR this image to HTML. Use colspan and rowspan attributes to match table structure. "
+    "Maintain consistent formatting with the image, including spacing, indentation, "
+    "subscripts/superscripts, and special characters. Join lines together properly into "
+    "paragraphs using <p>...</p> tags. Reading order should be correct and natural."
+)
 
 _VLM_OCR_SYSTEM_PROMPT = """You are a high-accuracy document OCR transcription engine.
 Return strict JSON with this schema:
@@ -188,6 +197,14 @@ def run_ocr(
         )
     if provider == "apple-vision":
         return run_apple_vision_ocr(
+            input_path=input_path,
+            output_dir=output_dir,
+            config=config,
+            page_count=page_count,
+            extracted_text=extracted_text,
+        )
+    if provider == "caspian":
+        return _run_caspian_with_optional_vlm(
             input_path=input_path,
             output_dir=output_dir,
             config=config,
@@ -1147,17 +1164,20 @@ def _post_vlm_response(
 
 
 def _extract_vlm_output_text(response_payload: dict[str, Any]) -> str:
+    def _clean(value: str) -> str:
+        return _THINK_RE.sub("", value).strip()
+
     output_text = response_payload.get("output_text")
-    if isinstance(output_text, str) and output_text.strip():
-        return output_text.strip()
+    if isinstance(output_text, str) and _clean(output_text):
+        return _clean(output_text)
     # OpenAI /chat/completions format (used by Ollama, vLLM, MLX-VLM local servers)
     choices = response_payload.get("choices")
     if isinstance(choices, list) and choices:
         first = choices[0]
         if isinstance(first, dict):
             msg = first.get("message")
-            if isinstance(msg, dict) and isinstance(msg.get("content"), str) and msg["content"].strip():
-                return msg["content"].strip()
+            if isinstance(msg, dict) and isinstance(msg.get("content"), str) and _clean(msg["content"]):
+                return _clean(msg["content"])
     parts: list[str] = []
     for item in response_payload.get("output") or []:
         if not isinstance(item, dict):
@@ -1165,13 +1185,102 @@ def _extract_vlm_output_text(response_payload: dict[str, Any]) -> str:
         for content in item.get("content") or []:
             if isinstance(content, dict) and content.get("type") == "output_text":
                 txt = content.get("text")
-                if isinstance(txt, str) and txt.strip():
-                    parts.append(txt.strip())
+                if isinstance(txt, str) and _clean(txt):
+                    parts.append(_clean(txt))
     return "\n".join(parts).strip()
 
 
+def _html_tables_to_markdown(text: str) -> str:
+    def _convert(match: re.Match[str]) -> str:
+        parser = _TableMarkdownParser()
+        parser.feed(match.group(0))
+        md = parser.markdown()
+        return md if md else match.group(0)
+
+    return _HTML_TABLE_RE.sub(_convert, text)
+
+
+def _otsl_to_markdown(text: str) -> str:
+    """Convert PaddleOCR-VL / Docling OTSL table tokens into a Markdown pipe table."""
+    if "<fcel>" not in text and "<ecel>" not in text:
+        return text
+    raw_rows: list[list[tuple[str, str]]] = [[]]
+    tokens = list(_OTSL_TOKEN_RE.finditer(text))
+    for i, match in enumerate(tokens):
+        tag = match.group(1)
+        if tag == "nl":
+            if raw_rows[-1]:
+                raw_rows.append([])
+            continue
+        start = match.end()
+        end = tokens[i + 1].start() if i + 1 < len(tokens) else len(text)
+        val = _normalize_inline_text(text[start:end]) if tag == "fcel" else ""
+        raw_rows[-1].append((tag, val))
+    rows = [r for r in raw_rows if r]
+    if not rows:
+        return text
+    ncols = max(len(r) for r in rows)
+    grid_rows: list[list[str]] = []
+    for r_idx, row in enumerate(rows):
+        out_row: list[str] = []
+        for c_idx in range(ncols):
+            if c_idx >= len(row):
+                out_row.append("")
+                continue
+            tag, val = row[c_idx]
+            if tag == "fcel":
+                out_row.append(val)
+            else:
+                out_row.append("")
+        if any(cell.strip() for cell in out_row):
+            grid_rows.append(out_row)
+    if not grid_rows:
+        return text
+    md_rows = [
+        _markdown_table_row(grid_rows[0]),
+        _markdown_table_row(["---"] * ncols),
+    ]
+    md_rows.extend(_markdown_table_row(r) for r in grid_rows[1:])
+    return "\n".join(md_rows)
+
+
+def _unwrap_chandra_html(text: str) -> str:
+    """Convert Chandra HTML blocks and tables into clean Markdown text."""
+    with_md_tables = _html_tables_to_markdown(text)
+    if not re.search(r"<(?:div|p|br|h[1-4]|ul|ol|li|b|strong|i|em)\b", with_md_tables, re.IGNORECASE):
+        return with_md_tables
+
+    class _BlockUnwrapper(HTMLParser):
+        def __init__(self) -> None:
+            super().__init__(convert_charrefs=True)
+            self.parts: list[str] = []
+
+        def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+            del attrs
+            t = tag.lower()
+            if t in {"h1", "h2", "h3", "h4"}:
+                self.parts.append("\n\n" + "#" * int(t[1]) + " ")
+            elif t in {"p", "div"}:
+                self.parts.append("\n\n")
+            elif t == "br":
+                self.parts.append("\n")
+            elif t == "li":
+                self.parts.append("\n- ")
+
+        def handle_endtag(self, tag: str) -> None:
+            if tag.lower() in {"p", "div", "h1", "h2", "h3", "h4"}:
+                self.parts.append("\n")
+
+        def handle_data(self, data: str) -> None:
+            self.parts.append(data)
+
+    parser = _BlockUnwrapper()
+    parser.feed(with_md_tables)
+    return re.sub(r"\n{3,}", "\n\n", "".join(parser.parts)).strip()
+
+
 def _parse_vlm_ocr_json(raw_text: str) -> dict[str, Any]:
-    cleaned = raw_text.strip()
+    cleaned = _THINK_RE.sub("", raw_text).strip()
     if cleaned.startswith("```"):
         cleaned = re.sub(r"^```(?:json)?\s*", "", cleaned)
         cleaned = re.sub(r"\s*```$", "", cleaned)
@@ -1189,7 +1298,197 @@ def _parse_vlm_ocr_json(raw_text: str) -> dict[str, Any]:
                 return parsed
         except json.JSONDecodeError:
             pass
-    return {"markdown": raw_text.strip(), "confidence": 0.75, "illegible_count": raw_text.lower().count("[illegible]")}
+    return {"markdown": cleaned, "confidence": 0.75, "illegible_count": cleaned.lower().count("[illegible]")}
+
+
+def run_caspian_ocr(
+    *,
+    input_path: Path,
+    output_dir: Path,
+    config: WorkflowConfig,
+    page_count: int | None = None,
+    extracted_text: str | None = None,
+) -> OcrResult:
+    """Run opt-in local CPU ONNX Caspian OCR Mini on an image or PDF."""
+    from parsing_agent.caspian_ocr import is_caspian_available, read_path_with_caspian
+
+    started = perf_counter()
+    output_dir.mkdir(parents=True, exist_ok=True)
+    if not is_caspian_available():
+        message = (
+            "Optional backend 'caspian' requires pulse-caspian-ocr "
+            "(install via: pip install git+https://github.com/Pulse-Software-Corp/caspian-ocr-mini.git)."
+        )
+        if not config.ocr_fail_open:
+            raise RuntimeError(message)
+        return OcrResult(
+            applied=False,
+            provider="caspian",
+            metadata={
+                "applied": False,
+                "provider": "caspian",
+                "reason": "caspian_not_installed",
+                "error": message,
+                "elapsed_ms": _elapsed_ms(started),
+                "input_text_characters": len(extracted_text or ""),
+                "page_count": page_count,
+            },
+        )
+
+    try:
+        precision = config.caspian_precision
+        threads = config.caspian_threads
+        page_texts: list[str] = []
+        all_words: list[dict[str, Any]] = []
+        ocr_page_count = 1
+        if input_path.suffix.lower() == ".pdf":
+            import fitz
+            from PIL import Image
+
+            with TemporaryDirectory(prefix="parsing_agent_caspian_pdf_") as tmp_dir:
+                with fitz.open(input_path) as doc:
+                    ocr_page_count = len(doc)
+                    for idx, page in enumerate(doc, start=1):
+                        png_path = Path(tmp_dir) / f"page_{idx}.png"
+                        pix = page.get_pixmap(matrix=fitz.Matrix(2, 2), alpha=False)
+                        pix.save(str(png_path))
+                        with Image.open(png_path) as img:
+                            w, h = img.size
+                            if max(w, h) > 1800:
+                                scale = 1800 / max(w, h)
+                                img = img.resize(
+                                    (int(w * scale), int(h * scale)),
+                                    Image.Resampling.LANCZOS,
+                                )
+                                img.save(png_path)
+                        page_res = read_path_with_caspian(
+                            png_path, precision=precision, threads=threads
+                        )
+                        txt = _normalize_text(page_res["text"])
+                        if ocr_page_count > 1:
+                            page_texts.append(f"<!-- page {idx} -->\n\n{txt}" if txt else f"<!-- page {idx} -->")
+                        elif txt:
+                            page_texts.append(txt)
+                        all_words.extend(page_res["words"])
+        else:
+            res = read_path_with_caspian(
+                input_path, precision=precision, threads=threads
+            )
+            txt = _normalize_text(res["text"])
+            if txt:
+                page_texts.append(txt)
+            all_words.extend(res["words"])
+
+        full_text = "\n\n".join(p for p in page_texts if p.strip()).strip()
+        confs = [float(w.get("confidence", 0.0)) for w in all_words]
+        mean_conf = round(sum(confs) / len(confs), 4) if confs else 0.0
+        low_ratio = (
+            round(sum(1 for c in confs if c < 0.70) / len(confs), 4)
+            if confs
+            else 1.0
+        )
+        word_count = len(all_words) or len(full_text.split())
+        elapsed_ms = _elapsed_ms(started)
+        applied = bool(full_text)
+
+        raw_artifact_path = output_dir / "ocr_raw.json"
+        text_artifact_path = output_dir / "ocr_text.md"
+        summary_artifact_path = output_dir / "ocr_summary.json"
+        metadata = {
+            "applied": applied,
+            "provider": "caspian",
+            "precision": precision,
+            "elapsed_ms": elapsed_ms,
+            "input_text_characters": len(extracted_text or ""),
+            "output_text_characters": len(full_text),
+            "page_count": page_count or ocr_page_count,
+            "ocr_page_count": ocr_page_count,
+            "ocr_block_count": len([p for p in full_text.split("\n\n") if p.strip()]),
+            "ocr_word_count": word_count,
+            "ocr_mean_confidence": mean_conf,
+            "ocr_low_confidence_word_ratio": low_ratio,
+            "ocr_illegible_count": 0,
+        }
+        raw_artifact_path.write_text(
+            json.dumps({"word_count": word_count, "mean_confidence": mean_conf}, indent=2),
+            encoding="utf-8",
+        )
+        text_artifact_path.write_text(full_text, encoding="utf-8")
+        summary_artifact_path.write_text(
+            json.dumps(metadata, ensure_ascii=False, indent=2), encoding="utf-8"
+        )
+        return OcrResult(
+            applied=applied,
+            provider="caspian",
+            text=full_text,
+            metadata=metadata,
+            artifacts={
+                "ocr_raw": raw_artifact_path,
+                "ocr_text": text_artifact_path,
+                "ocr_summary": summary_artifact_path,
+            },
+        )
+    except Exception as exc:
+        elapsed_ms = _elapsed_ms(started)
+        if not config.ocr_fail_open:
+            raise
+        return OcrResult(
+            applied=False,
+            provider="caspian",
+            metadata={
+                "applied": False,
+                "provider": "caspian",
+                "error": _preview(str(exc)),
+                "elapsed_ms": elapsed_ms,
+                "input_text_characters": len(extracted_text or ""),
+                "page_count": page_count,
+            },
+        )
+
+
+def _run_caspian_with_optional_vlm(
+    *,
+    input_path: Path,
+    output_dir: Path,
+    config: WorkflowConfig,
+    page_count: int | None = None,
+    extracted_text: str | None = None,
+) -> OcrResult:
+    """Run Caspian OCR Mini first and auto-escalate low-confidence pages to VLM if configured."""
+    local_result = run_caspian_ocr(
+        input_path=input_path,
+        output_dir=output_dir,
+        config=config,
+        page_count=page_count,
+        extracted_text=extracted_text,
+    )
+    conf = local_result.metadata.get("ocr_mean_confidence")
+    low_ratio = local_result.metadata.get("ocr_low_confidence_word_ratio")
+    needs_vlm = (
+        not local_result.applied
+        or not (local_result.text or "").strip()
+        or (isinstance(conf, (int, float)) and float(conf) < config.ocr_min_confidence)
+        or (isinstance(low_ratio, (int, float)) and float(low_ratio) > config.ocr_max_low_conf_word_ratio)
+    )
+    if needs_vlm and config.ocr_vlm_escalation_enabled:
+        has_vlm_endpoint = bool(config.judge_api_key or config.ocr_vlm_base_url)
+        if has_vlm_endpoint:
+            vlm_result = run_vlm_ocr(
+                input_path=input_path,
+                output_dir=output_dir,
+                config=config,
+                page_count=page_count,
+                extracted_text=extracted_text,
+            )
+            if vlm_result.applied and (vlm_result.text or "").strip():
+                vlm_result.metadata["escalated_from"] = "caspian"
+                vlm_result.metadata["local_ocr_mean_confidence"] = conf
+                vlm_result.metadata["local_ocr_low_confidence_word_ratio"] = low_ratio
+                return vlm_result
+        else:
+            local_result.metadata["vlm_escalation_recommended"] = True
+            local_result.metadata["vlm_escalation_skipped_reason"] = "missing_api_key_or_local_vlm_url"
+    return local_result
 
 
 def run_vlm_ocr(
@@ -1227,27 +1526,91 @@ def run_vlm_ocr(
     try:
         with TemporaryDirectory(prefix="parsing_agent_vlm_ocr_") as tmp_dir:
             png_path = Path(tmp_dir) / "vlm_input.png"
-            try:
-                _render_image_variant(
-                    input_path,
-                    png_path,
-                    rotation_degrees=rotation_degrees,
-                    max_dimension=1800,
-                )
+            if input_path.suffix.lower() == ".pdf":
+                import fitz
+                from PIL import Image
+
+                with fitz.open(input_path) as doc:
+                    page = doc[0]
+                    pix = page.get_pixmap(matrix=fitz.Matrix(2, 2), alpha=False)
+                    pix.save(str(png_path))
+                with Image.open(png_path) as img:
+                    w, h = img.size
+                    if max(w, h) > 1800:
+                        scale = 1800 / max(w, h)
+                        img = img.resize(
+                            (int(w * scale), int(h * scale)),
+                            Image.Resampling.LANCZOS,
+                        )
+                        img.save(png_path)
                 image_bytes = png_path.read_bytes()
                 mime = "image/png"
-            except Exception:
-                image_bytes = input_path.read_bytes()
-                mime = "image/jpeg" if input_path.suffix.lower() in {".jpg", ".jpeg"} else "image/png"
+            else:
+                try:
+                    _render_image_variant(
+                        input_path,
+                        png_path,
+                        rotation_degrees=rotation_degrees,
+                        max_dimension=1800,
+                    )
+                    image_bytes = png_path.read_bytes()
+                    mime = "image/png"
+                except Exception:
+                    image_bytes = input_path.read_bytes()
+                    mime = "image/jpeg" if input_path.suffix.lower() in {".jpg", ".jpeg"} else "image/png"
 
         data_url = f"data:{mime};base64,{base64.b64encode(image_bytes).decode('ascii')}"
         model = config.ocr_vlm_model or config.judge_model or "gpt-4.1-mini"
+        model_lower = model.lower()
+        is_glm_ocr = "glm-ocr" in model_lower
+        is_lighton = "lightonocr" in model_lower
+        is_paddle_vl = "paddleocr-vl" in model_lower
+        is_chandra = "chandra" in model_lower
         if use_local_chat:
             base = (config.ocr_vlm_base_url or "").rstrip("/")
             url = f"{base}/chat/completions"
-            payload: dict[str, Any] = {
-                "model": model,
-                "messages": [
+            if is_glm_ocr:
+                messages = [
+                    {
+                        "role": "user",
+                        "content": [
+                            {"type": "text", "text": "Text Recognition:"},
+                            {"type": "image_url", "image_url": {"url": data_url}},
+                        ],
+                    }
+                ]
+            elif is_lighton:
+                messages = [
+                    {
+                        "role": "user",
+                        "content": [
+                            {"type": "image_url", "image_url": {"url": data_url}},
+                            {"type": "text", "text": "Convert this document into markdown text."},
+                        ],
+                    }
+                ]
+            elif is_paddle_vl:
+                messages = [
+                    {
+                        "role": "user",
+                        "content": [
+                            {"type": "image_url", "image_url": {"url": data_url}},
+                            {"type": "text", "text": "OCR:"},
+                        ],
+                    }
+                ]
+            elif is_chandra:
+                messages = [
+                    {
+                        "role": "user",
+                        "content": [
+                            {"type": "image_url", "image_url": {"url": data_url}},
+                            {"type": "text", "text": _CHANDRA_HTML_PROMPT},
+                        ],
+                    }
+                ]
+            else:
+                messages = [
                     {"role": "system", "content": _VLM_OCR_SYSTEM_PROMPT},
                     {
                         "role": "user",
@@ -1256,8 +1619,12 @@ def run_vlm_ocr(
                             {"type": "image_url", "image_url": {"url": data_url}},
                         ],
                     },
-                ],
+                ]
+            payload: dict[str, Any] = {
+                "model": model,
+                "messages": messages,
                 "temperature": 0.0,
+                "max_tokens": 4096,
             }
         else:
             url = f"{config.judge_base_url.rstrip('/')}/responses"
@@ -1284,7 +1651,46 @@ def run_vlm_ocr(
             timeout_seconds=config.ocr_vlm_timeout_seconds,
         )
         raw_text = _extract_vlm_output_text(response_payload)
-        parsed = _parse_vlm_ocr_json(raw_text)
+        if is_glm_ocr:
+            converted = _html_tables_to_markdown(_otsl_to_markdown(raw_text))
+            parsed = {
+                "markdown": converted,
+                "confidence": 0.85 if converted.strip() else 0.0,
+                "illegible_count": converted.lower().count("[illegible]"),
+                "notes": ["glm-ocr direct text recognition"],
+            }
+        elif is_lighton:
+            converted = _html_tables_to_markdown(raw_text)
+            parsed = {
+                "markdown": converted,
+                "confidence": 0.90 if converted.strip() else 0.0,
+                "illegible_count": converted.lower().count("[illegible]"),
+                "notes": ["lightonocr direct markdown"],
+            }
+        elif is_paddle_vl:
+            converted = _html_tables_to_markdown(_otsl_to_markdown(raw_text))
+            parsed = {
+                "markdown": converted,
+                "confidence": 0.88 if converted.strip() else 0.0,
+                "illegible_count": converted.lower().count("[illegible]"),
+                "notes": ["paddleocr-vl direct ocr"],
+            }
+        elif is_chandra:
+            converted = _unwrap_chandra_html(raw_text)
+            parsed = {
+                "markdown": converted,
+                "confidence": 0.90 if converted.strip() else 0.0,
+                "illegible_count": converted.lower().count("[illegible]"),
+                "notes": ["chandra html-to-markdown"],
+            }
+        else:
+            parsed = _parse_vlm_ocr_json(raw_text)
+            md_val = str(parsed.get("markdown") or "")
+            if "<fcel>" in md_val or "<ecel>" in md_val:
+                md_val = _otsl_to_markdown(md_val)
+            if "<table" in md_val.lower():
+                md_val = _html_tables_to_markdown(md_val)
+            parsed["markdown"] = md_val
         markdown = _normalize_text(str(parsed.get("markdown") or ""))
         markdown, table_ops = repair_markdown(markdown)
         confidence = parsed.get("confidence")
