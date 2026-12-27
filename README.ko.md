@@ -257,7 +257,12 @@ TEDS 격차의 대부분은 `04_borderless_table.pdf`(`1.000` vs `0.860 / 0.821 
 ### 기타 기록된 평가
 
 - 실제 공개 영문 PDF(`Attention`, `BERT`, `Docling`, `NOAA CO-OPS`, `NOAA NDBC`, `NIST AI RMF`, `NIST SP 800-218 SSDF`, `IRS 1040`, 총 153쪽): [`benchmarks/results/EXPANDED_VALIDATION.md`](benchmarks/results/EXPANDED_VALIDATION.md). ACL Anthology, arXiv, IRS 양식 123건(1,925쪽) 별도 스윕: [`benchmarks/results/PUBLIC_PDF_COMPARISON.md`](benchmarks/results/PUBLIC_PDF_COMPARISON.md).
-- 이미지 표 평가(2배 PNG 50쪽, Table Transformer + 셀 OCR): 기준 개발셋 `137 / 139`(관계 `130 / 139`), 미공개 홀드아웃 `90 / 116`(관계 `80 / 116`, [`benchmarks/results/english_cells.json`](benchmarks/results/english_cells.json)). 비패딩 스레드 병렬 ONNX + MPS + Apple Vision 셀 너비 가드 적용 후 미공개 홀드아웃은 `92 / 116`(관계 `85 / 116`), `1.42초/쪽`(`5.67초/쪽` 대비 `4.0배` 단축)을 기록했습니다. 한국어 재무표 결과: [`benchmarks/results/korean_images.json`](benchmarks/results/korean_images.json).
+- 이미지 표 평가(`allenai/olmOCR-bench` 미공개 홀드아웃 25쪽, 관계 검사 116건, 2배 PNG; 전체 10개 모델 비교: [`benchmarks/results/wild_vlm_ocr_benchmark.json`](benchmarks/results/wild_vlm_ocr_benchmark.json)):
+  - 로컬 CPU/MPS (`TATR + PP-OCRv5`, MIT 기본): `92 / 116` (`79.3%`), 관계 `85 / 116` (`73.3%`), 중앙 `1.46초/쪽` (`5.67초/쪽` 대비 `4.0배` 단축; 개발셋 `137 / 139`, [`benchmarks/results/english_cells.json`](benchmarks/results/english_cells.json)). 한국어 재무표 결과: [`benchmarks/results/korean_images.json`](benchmarks/results/korean_images.json).
+  - 로컬 CPU 선택 (`--image-table-ocr-backend caspian`, 40 MB ONNX): `95 / 116` (`81.9%`), 관계 `88 / 116` (`75.9%`), 중앙 `0.51초/쪽`.
+  - GPU vLLM / Ollama 선택 (`--image-table-ocr-backend vlm`, RTX 3090 24 GB): `TATR + PaddleOCR-VL-1.5` (0.9B BF16, Apache-2.0) `101 / 116` (`87.1%`) / 관계 `96 / 116` (`82.8%`, `1.96초/쪽`); `qwen3.6:35b` `105 / 116` (`90.5%`) 크롭 / 관계 `95 / 116` (`81.9%`, `4.01–4.14초/쪽`); `TATR + LightOnOCR-2-1B` (1B BF16, Apache-2.0) `108 / 116` (`93.1%`) / 관계 `105 / 116` (`90.5%`, `3.90초/쪽`); `chandra-ocr-2` 전체 페이지 `110 / 116` (`94.8%`) / 관계 `106 / 116` (`91.4%`, `21.11초/쪽`).
+  - 교차 검증 자동 승인(Strict Agreement): `TATR + Caspian ∩ LightOnOCR-2-1B` 일치 `12 / 25`쪽에서 Cell `96.3%` / Linked `96.3%` (`52 / 54`), `PaddleOCR-VL-1.5 ∩ chandra-ocr-2` 일치 `19 / 25`쪽에서 Cell `97.4%` / Linked `96.1%` (`74 / 76`).
+- 구형·열화 스캔(`olmOCR-bench` `old_scans` 25쪽, 엄격 0-diff 일치 133건; [`benchmarks/results/wild_vlm_ocr_benchmark.json`](benchmarks/results/wild_vlm_ocr_benchmark.json)): 로컬 Tesseract `27 / 133` (`20.3%`, `1.14초/쪽`) 대비 `--ocr-vlm-base-url` VLM 에스컬레이션 시 `glm-ocr` `54 / 133` (`40.6%`, `3.35초/쪽`), `gemma4:latest` `57 / 133` (`42.9%`, `3.58초/쪽`), `qwen3-vl:8b-instruct` `57 / 133` (`42.9%`, `5.22초/쪽`), `LightOnOCR-2-1B` `60 / 133` (`45.1%`, `2.63초/쪽`), `chandra-ocr-2` `60 / 133` (`45.1%`, `8.59초/쪽`).
 - 검증 함정 및 처리량: 손상/함정 케이스 `8 / 8`건 모두 `human_review`로 라우팅(오승인 `0.0%`), 100쪽 표 스트레스 PDF `0.39초` 처리([`benchmarks/results/four_criteria_results.json`](benchmarks/results/four_criteria_results.json)).
 - 사람 라벨 파일럿(LLM judge Spearman `ρ = +0.73`, 종합 점수 `+0.69`): [`golden/PILOT_FINDINGS.md`](golden/PILOT_FINDINGS.md). 영문 문서와 예시는 [`README.md`](README.md)에 있습니다.
 
@@ -282,6 +287,7 @@ uv run parsing-agent path/to/paper.pdf --output-dir outputs/demo
 uv run parsing-agent docs/*.pdf --workers 4 --cache
 uv run --extra mac-ocr parsing-agent scan.png --ocr-languages eng
 uv run --extra image-tables --extra cell-ocr parsing-agent scan.pdf --ocr --ocr-languages eng --image-table-models ~/.cache/parse-everything/tatr
+uv run --extra image-tables parsing-agent scan.pdf --ocr --ocr-provider caspian --image-table-models ~/.cache/parse-everything/tatr --image-table-ocr-backend vlm --ocr-vlm-base-url http://127.0.0.1:18000/v1 --ocr-vlm-model lightonai/LightOnOCR-2-1B
 uv run --extra mac-ocr parsing-agent scan.png --ocr-vlm-base-url http://localhost:8000/v1
 ```
 
@@ -319,11 +325,13 @@ decision = result.report["human_review_decision"]
 | `--workers N` | 배치 처리용 병렬 워커 수 |
 | `--cache` | SHA-256 콘텐츠 해시 캐시 |
 | `--ocr` / `--no-ocr` | OCR 강제 활성/비활성 (이미지 입력은 기본 활성) |
-| `--ocr-provider NAME` | `auto`(기본), `apple-vision`, `tesseract`, `surya`, `vlm` |
+| `--ocr-provider NAME` | `auto`(기본), `apple-vision`, `tesseract`, `surya`, `caspian`(선택), `vlm` |
 | `--ocr-languages LANGS` | Tesseract 언어팩 (예: `eng`, `kor+eng`) |
 | `--image-table-models DIR` | 스캔/이미지 2D 표 복구용 로컬 Table Transformer + PP-OCRv5 디렉터리 |
 | `--image-table-ocr-lang LANG` | `image_tables`용 OCR 언어 재지정(기본값: `--ocr-languages`) |
-| `--ocr-vlm-base-url URL` | OpenAI 호환 로컬 VLM 엔드포인트 |
+| `--image-table-ocr-backend NAME` | `default`(MIT 기본 PP-OCRv5/Tesseract), `caspian`(선택적 CPU ONNX), `vlm`(TATR 표 크롭 + OpenAI 호환 VLM) |
+| `--ocr-vlm-base-url URL` | OpenAI 호환 로컬 VLM 엔드포인트 (vLLM, Ollama, MLX-VLM) |
+| `--ocr-vlm-model MODEL` | `--ocr-vlm-base-url`용 VLM 모델명 (예: `lightonai/LightOnOCR-2-1B`, `PaddlePaddle/PaddleOCR-VL-1.5`, `qwen3.6:35b`, `datalab-to/chandra-ocr-2`) |
 | `--judge-model MODEL` | 선택적 LLM judge 및 시각 표 복구 (`OPENAI_API_KEY`) |
 
 ## 테스트 및 라이선스
@@ -335,4 +343,4 @@ uv run python benchmarks/run_scan_image_benchmark.py --ocr-provider tesseract
 uv run python benchmarks/run_production_benchmark.py
 ```
 
-[MIT](LICENSE)
+[MIT](LICENSE). 선택적 `caspian` 백엔드 가중치(`pulse-ai/Caspian-OCR-Mini`)는 별도 설치(opt-in) 대상이며 Pulse Open-Weights Model License v1.2가 적용됩니다. 기본 MIT 경로에서는 설치·로드되지 않습니다.

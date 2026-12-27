@@ -450,6 +450,243 @@ def _regions(image, root, cropped):
     return sorted(result, key=lambda t: (t[2][1], t[2][0]))
 
 
+def _parse_vlm_table_cells(text: str, crop_w: float, crop_h: float):
+    """Parse OTSL, HTML <table> (with rowspan/colspan), or Markdown table into TATR-style table dict."""
+    from html.parser import HTMLParser
+
+    cleaned = re.sub(r"<think>.*?</think>", "", text or "", flags=re.DOTALL | re.IGNORECASE).strip()
+    cells: list[dict] = []
+
+    # 1. OTSL tokens (PaddleOCR-VL-1.5)
+    otsl_re = re.compile(r"<(fcel|ecel|lcel|ucel|xcel|nl)>")
+    if "<fcel>" in cleaned or "<ecel>" in cleaned:
+        raw_rows: list[list[tuple[str, str]]] = [[]]
+        tokens = list(otsl_re.finditer(cleaned))
+        for i, m in enumerate(tokens):
+            tag = m.group(1)
+            if tag == "nl":
+                if raw_rows[-1]:
+                    raw_rows.append([])
+                continue
+            start = m.end()
+            end = tokens[i + 1].start() if i + 1 < len(tokens) else len(cleaned)
+            val = " ".join(cleaned[start:end].split()) if tag == "fcel" else ""
+            raw_rows[-1].append((tag, val))
+        rows = [r for r in raw_rows if r]
+        owner: dict[tuple[int, int], dict] = {}
+        for r_idx, row in enumerate(rows):
+            for c_idx, (tag, val) in enumerate(row):
+                if tag in {"fcel", "ecel"}:
+                    cell = {"row": r_idx, "column": c_idx, "rowspan": 1, "colspan": 1, "text": val}
+                    cells.append(cell)
+                    owner[(r_idx, c_idx)] = cell
+                elif tag == "lcel" and (r_idx, c_idx - 1) in owner:
+                    o = owner[(r_idx, c_idx - 1)]
+                    if o["row"] == r_idx:
+                        o["colspan"] = max(o["colspan"], c_idx - o["column"] + 1)
+                    owner[(r_idx, c_idx)] = o
+                elif tag == "ucel" and (r_idx - 1, c_idx) in owner:
+                    o = owner[(r_idx - 1, c_idx)]
+                    if o["column"] == c_idx:
+                        o["rowspan"] = max(o["rowspan"], r_idx - o["row"] + 1)
+                    owner[(r_idx, c_idx)] = o
+                elif tag == "xcel":
+                    o = owner.get((r_idx - 1, c_idx)) or owner.get((r_idx, c_idx - 1))
+                    if o is not None:
+                        o["rowspan"] = max(o["rowspan"], r_idx - o["row"] + 1)
+                        o["colspan"] = max(o["colspan"], c_idx - o["column"] + 1)
+                        owner[(r_idx, c_idx)] = o
+
+    # 2. HTML <table> (LightOnOCR-2-1B, chandra-ocr-2, qwen4)
+    if not cells and "<table" in cleaned.lower():
+        class _HtmlGrid(HTMLParser):
+            def __init__(self) -> None:
+                super().__init__(convert_charrefs=True)
+                self.tables: list[list[dict]] = []
+                self.depth = 0
+                self.occ: set[tuple[int, int]] = set()
+                self.cur: list[dict] = []
+                self.r = -1
+                self.c = 0
+                self.in_cell = False
+                self.buf: list[str] = []
+                self.cr = self.cc = 0
+                self.rs = self.cs = 1
+
+            def _span(self, attrs, name):
+                for k, v in attrs:
+                    if k.lower() == name and v:
+                        m = re.search(r"\d+", v)
+                        if m:
+                            return max(1, min(50, int(m.group(0))))
+                return 1
+
+            def handle_starttag(self, tag, attrs):
+                t = tag.lower()
+                if t == "table":
+                    self.depth += 1
+                    if self.depth == 1:
+                        self.occ, self.cur, self.r = set(), [], -1
+                elif self.depth == 1 and t == "tr":
+                    self.r += 1
+                    self.c = 0
+                elif self.depth == 1 and t in {"td", "th"}:
+                    if self.r < 0:
+                        self.r = 0
+                    while (self.r, self.c) in self.occ:
+                        self.c += 1
+                    self.in_cell, self.buf = True, []
+                    self.cr, self.cc = self.r, self.c
+                    self.rs, self.cs = self._span(attrs, "rowspan"), self._span(attrs, "colspan")
+                elif self.depth == 1 and t == "br" and self.in_cell:
+                    self.buf.append(" ")
+
+            def handle_endtag(self, tag):
+                t = tag.lower()
+                if self.depth == 1 and t in {"td", "th"} and self.in_cell:
+                    txt = " ".join("".join(self.buf).split())
+                    self.cur.append(
+                        {"row": self.cr, "column": self.cc, "rowspan": self.rs, "colspan": self.cs, "text": txt}
+                    )
+                    for dr in range(self.rs):
+                        for dc in range(self.cs):
+                            self.occ.add((self.cr + dr, self.cc + dc))
+                    self.c = self.cc + self.cs
+                    self.in_cell = False
+                elif t == "table" and self.depth > 0:
+                    if self.depth == 1 and self.cur:
+                        self.tables.append(self.cur)
+                    self.depth -= 1
+
+            def handle_data(self, data):
+                if self.depth == 1 and self.in_cell:
+                    self.buf.append(data)
+
+        p = _HtmlGrid()
+        p.feed(cleaned)
+        if p.tables:
+            cells = max(p.tables, key=len)
+
+    # 3. Markdown pipe table (qwen3.6, qwen3-vl, gemma4)
+    if not cells:
+        sep_re = re.compile(r"^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)+\|?\s*$")
+
+        def _split_row(ln: str) -> list[str]:
+            s = ln.strip()
+            if s.startswith("|"):
+                s = s[1:]
+            if s.endswith("|"):
+                s = s[:-1]
+            return [" ".join(part.strip().split()) for part in s.split("|")]
+
+        lines = cleaned.splitlines()
+        best_rows: list[list[str]] = []
+        i = 0
+        while i < len(lines):
+            ln = lines[i].strip()
+            if "|" in ln and (ln.startswith("|") or ln.endswith("|") or ln.count("|") >= 2):
+                j = i
+                block: list[list[str]] = []
+                while j < len(lines) and "|" in lines[j] and lines[j].strip():
+                    if not sep_re.match(lines[j]):
+                        block.append(_split_row(lines[j]))
+                    j += 1
+                if len(block) >= 2 and len(block) > len(best_rows):
+                    best_rows = block
+                i = j
+            else:
+                i += 1
+        if best_rows:
+            ncols = max(len(r) for r in best_rows)
+            for r_idx, row in enumerate(best_rows):
+                padded = row + [""] * (ncols - len(row))
+                for c_idx, val in enumerate(padded):
+                    cells.append({"row": r_idx, "column": c_idx, "rowspan": 1, "colspan": 1, "text": val})
+
+    if not cells:
+        return None
+    nrows = max(c["row"] + c["rowspan"] for c in cells)
+    ncols = max(c["column"] + c["colspan"] for c in cells)
+    if nrows < 1 or ncols < 1:
+        return None
+    row_h = crop_h / nrows
+    col_w = crop_w / ncols
+    for c in cells:
+        c["header"] = c["row"] == 0
+        c["bbox"] = [
+            round(c["column"] * col_w, 2),
+            round(c["row"] * row_h, 2),
+            round((c["column"] + c["colspan"]) * col_w, 2),
+            round((c["row"] + c["rowspan"]) * row_h, 2),
+        ]
+    return {"rows": nrows, "columns": ncols, "cells": cells}
+
+
+def _ocr_table_crop_with_vlm(crop, base_url: str, model: str, timeout: float = 90.0):
+    """Transcribe a cropped table image via an OpenAI-compatible VLM endpoint."""
+    import base64
+    import json
+    from urllib import request
+    from PIL import Image
+
+    img = crop.convert("RGB")
+    w, h = img.size
+    if max(w, h) > 2200:
+        scale = 2200.0 / max(w, h)
+        img = img.resize((int(w * scale), int(h * scale)), Image.Resampling.LANCZOS)
+    buf = io.BytesIO()
+    img.save(buf, format="PNG")
+    data_url = "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode("ascii")
+
+    ml = (model or "").lower()
+    if "paddleocr-vl" in ml:
+        prompt = "Table Recognition:"
+    elif "lightonocr" in ml:
+        prompt = "Convert this document into markdown text."
+    elif "chandra" in ml:
+        prompt = (
+            "OCR this image to HTML. Use colspan and rowspan attributes to match table structure. "
+            "Maintain consistent formatting with the image, including spacing, indentation, "
+            "subscripts/superscripts, and special characters."
+        )
+    else:
+        prompt = (
+            "Transcribe all tables in this image accurately into clean Markdown tables "
+            "(or HTML <table> if merged cells exist). Preserve every number, symbol, and header verbatim. "
+            "Output only the table."
+        )
+
+    payload = {
+        "model": model,
+        "messages": [
+            {
+                "role": "user",
+                "content": [
+                    {"type": "image_url", "image_url": {"url": data_url}},
+                    {"type": "text", "text": prompt},
+                ],
+            }
+        ],
+        "temperature": 0.0,
+        "max_tokens": 4096,
+    }
+    req = request.Request(
+        f"{base_url.rstrip('/')}/chat/completions",
+        data=json.dumps(payload).encode("utf-8"),
+        headers={"Content-Type": "application/json", "Authorization": "Bearer local"},
+        method="POST",
+    )
+    with request.urlopen(req, timeout=timeout) as resp:
+        body = json.loads(resp.read().decode("utf-8"))
+    choices = body.get("choices") or []
+    content = ""
+    if choices and isinstance(choices[0], dict):
+        msg = choices[0].get("message") or {}
+        if isinstance(msg, dict):
+            content = str(msg.get("content") or "")
+    return _parse_vlm_table_cells(content, float(crop.width), float(crop.height))
+
+
 def analyze(
     path,
     root,
@@ -460,6 +697,10 @@ def analyze(
     ocr_lang=None,
     pages=None,
     recover=False,
+    ocr_backend="default",
+    vlm_base_url=None,
+    vlm_model=None,
+    vlm_timeout=90.0,
 ):
     """Detect in rendered pixels, then assign PDF words or optional local OCR tokens."""
     import fitz
@@ -585,53 +826,108 @@ def analyze(
                 )
                 if rotated:
                     crop = crop.transpose(Image.Transpose.ROTATE_270)
-                predictions = _predict(crop, root, "model")
-                words = [(u - x, v - y, token) for u, v, token in inside]
-                origin = "pdf" if words else "none"
-                if route.backend in {"english_cells", "tesseract"}:
-                    try:
-                        words = _ocr(crop, ocr_lang)
-                        origin = "tesseract"
-                    except (
-                        OSError,
-                        subprocess.SubprocessError,
-                        KeyError,
-                        ValueError,
-                        csv.Error,
-                    ):
-                        report["warnings"].append(f"page {index + 1}: OCR unavailable")
-                raw_shape = [
-                    len(_tracks(predictions, "table row", 1)),
-                    len(_tracks(predictions, "table column", 0)),
-                ]
-                refined, rules = refine(crop, predictions)
-                if axes:
-                    from parsing_agent.english_cells import form_grid
+                backend_norm = str(ocr_backend or "default").strip().lower()
+                vlm_table = None
+                origin = "pdf" if inside else "none"
+                if backend_norm == "vlm" and not inside:
+                    if vlm_base_url:
+                        eff_model = vlm_model or "local-vlm"
+                        try:
+                            vlm_table = _ocr_table_crop_with_vlm(
+                                crop, vlm_base_url, eff_model, timeout=float(vlm_timeout)
+                            )
+                        except Exception as exc:  # noqa: BLE001 - optional remote VLM fallback
+                            report["warnings"].append(
+                                f"page {index + 1}: vlm table OCR failed ({type(exc).__name__}), falling back to default"
+                            )
+                        else:
+                            if vlm_table is not None:
+                                short_model = eff_model.split("/")[-1]
+                                origin = f"vlm:{short_model}"
+                            else:
+                                report["warnings"].append(
+                                    f"page {index + 1}: vlm table OCR returned no table, falling back to default"
+                                )
+                    else:
+                        report["warnings"].append(
+                            f"page {index + 1}: vlm table OCR requires ocr_vlm_base_url, falling back to default"
+                        )
+                if vlm_table is not None:
+                    table = vlm_table
+                    raw_shape = [table["rows"], table["columns"]]
+                    rules = {"rows": False, "columns": False}
+                    words = []
+                    has_hangul_words = False
+                else:
+                    predictions = _predict(crop, root, "model")
+                    words = [(u - x, v - y, token) for u, v, token in inside]
+                    origin = "pdf" if words else "none"
+                    use_caspian = backend_norm == "caspian"
+                    if use_caspian and not inside:
+                        from parsing_agent.caspian_ocr import (
+                            is_caspian_available,
+                            read_table_words_with_caspian,
+                        )
 
-                    refined = form_grid(axes, x, y)
-                    rules = {"rows": True, "columns": True}
-                if geom_enhanced:
-                    from parsing_agent.english_cells import reject_false_spans
+                        if is_caspian_available():
+                            try:
+                                words = read_table_words_with_caspian(crop)
+                                origin = "caspian"
+                            except Exception as exc:  # noqa: BLE001 - optional backend fallback
+                                report["warnings"].append(
+                                    f"page {index + 1}: caspian OCR failed ({type(exc).__name__}), falling back to default"
+                                )
+                                use_caspian = False
+                        else:
+                            report["warnings"].append(
+                                f"page {index + 1}: caspian OCR unavailable, falling back to default"
+                            )
+                            use_caspian = False
+                    if origin != "caspian" and route.backend in {"english_cells", "tesseract"}:
+                        try:
+                            words = _ocr(crop, ocr_lang)
+                            origin = "tesseract"
+                        except (
+                            OSError,
+                            subprocess.SubprocessError,
+                            KeyError,
+                            ValueError,
+                            csv.Error,
+                        ):
+                            report["warnings"].append(f"page {index + 1}: OCR unavailable")
+                    raw_shape = [
+                        len(_tracks(predictions, "table row", 1)),
+                        len(_tracks(predictions, "table column", 0)),
+                    ]
+                    refined, rules = refine(crop, predictions)
+                    if axes:
+                        from parsing_agent.english_cells import form_grid
 
-                    refined = reject_false_spans(refined, words)
-                table = grid(refined, words)
-                if table is None:
-                    report["warnings"].append(
-                        f"page {index + 1}: insufficient structure"
+                        refined = form_grid(axes, x, y)
+                        rules = {"rows": True, "columns": True}
+                    if geom_enhanced and origin != "caspian":
+                        from parsing_agent.english_cells import reject_false_spans
+
+                        refined = reject_false_spans(refined, words)
+                    table = grid(refined, words)
+                    if table is None:
+                        report["warnings"].append(
+                            f"page {index + 1}: insufficient structure"
+                        )
+                        continue
+                    has_hangul_words = any(
+                        "\uac00" <= ch <= "\ud7a3"
+                        for _, _, tok in words
+                        for ch in str(tok)
                     )
-                    continue
-                has_hangul_words = any(
-                    "\uac00" <= ch <= "\ud7a3"
-                    for _, _, tok in words
-                    for ch in str(tok)
-                )
-                use_english_cell_ocr = enhanced or (
-                    origin != "pdf"
-                    and english_ready
-                    and not has_hangul_words
+                is_direct_backend = origin == "caspian" or origin.startswith("vlm:")
+                use_english_cell_ocr = (not is_direct_backend) and (
+                    enhanced
+                    or (origin != "pdf" and english_ready and not has_hangul_words)
                 )
                 use_korean_cell_ocr = (
                     origin != "pdf"
+                    and not is_direct_backend
                     and kor_enhanced
                     and not use_english_cell_ocr
                 )
@@ -670,7 +966,7 @@ def analyze(
                         )
                     else:
                         origin = "tesseract+ppocr" if origin == "tesseract" else "ppocr"
-                if origin != "pdf" and ocr_lang:
+                if origin != "pdf" and not is_direct_backend and ocr_lang:
                     from parsing_agent.cell_ocr import apple_vision_rescue
 
                     is_ko_tbl = has_hangul_words or any(

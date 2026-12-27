@@ -114,6 +114,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="Optional OCR language override for image_tables (defaults to --ocr-languages).",
     )
     parser.add_argument(
+        "--image-table-ocr-backend",
+        choices=["default", "caspian", "vlm"],
+        help="Optional cell OCR backend for image_tables (default: default; opt-in: caspian, vlm).",
+    )
+    parser.add_argument(
         "--region-ocr",
         action="store_true",
         help="Use local Tesseract for uncovered PDF image regions in fast-pdf.",
@@ -125,7 +130,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--ocr-provider",
-        choices=["auto", "apple-vision", "tesseract", "surya", "vlm"],
+        choices=["auto", "apple-vision", "tesseract", "surya", "caspian", "vlm"],
         help="OCR backend to use (default: auto).",
     )
     parser.add_argument(
@@ -135,6 +140,10 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--ocr-vlm-base-url",
         help="Optional local OpenAI-compatible VLM server URL (e.g., http://localhost:8000/v1 for MLX-VLM / vLLM / Ollama).",
+    )
+    parser.add_argument(
+        "--ocr-vlm-model",
+        help="Optional VLM model name for --ocr-vlm-base-url (e.g., qwen3-vl:8b-instruct, glm-ocr).",
     )
     parser.add_argument(
         "--cache",
@@ -197,6 +206,7 @@ def main(argv: list[str] | None = None) -> int:
         recover_tables=args.recover_tables,
         image_table_models=args.image_table_models or base_config.image_table_models,
         image_table_ocr_lang=args.image_table_ocr_lang or base_config.image_table_ocr_lang,
+        image_table_ocr_backend=args.image_table_ocr_backend or base_config.image_table_ocr_backend,
         region_ocr=(args.region_ocr or args.region_vision) and not args.no_ocr,
         region_vision=args.region_vision and not args.no_ocr,
         vision_page_retry=args.vision_page_retry and not args.no_ocr,
@@ -207,6 +217,7 @@ def main(argv: list[str] | None = None) -> int:
         ocr_provider=args.ocr_provider or base_config.ocr_provider,
         ocr_languages=args.ocr_languages or base_config.ocr_languages,
         ocr_vlm_base_url=args.ocr_vlm_base_url or base_config.ocr_vlm_base_url,
+        ocr_vlm_model=args.ocr_vlm_model or base_config.ocr_vlm_model,
         result_cache_enabled=args.cache or base_config.result_cache_enabled,
         judge_model=args.judge_model
         if args.judge_model is not None

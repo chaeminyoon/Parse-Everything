@@ -210,6 +210,10 @@ def _reparse_page_with_tatr(
             max_tables=config.image_table_max_tables,
             ocr_lang=ocr_lang,
             pages=[page_number],
+            ocr_backend=config.image_table_ocr_backend,
+            vlm_base_url=config.ocr_vlm_base_url,
+            vlm_model=config.ocr_vlm_model,
+            vlm_timeout=config.ocr_vlm_timeout_seconds,
         )
     except Exception:
         return None, []
@@ -350,19 +354,25 @@ def vision_retry(path, number, config, source_text):
             input_path=image, output_dir=Path(folder), config=config, page_count=1
         )
         text = (result.text or "").strip()
+        is_scanned_page = not (source_text or "").strip()
+        min_conf = (
+            max(0.75, min(0.85, config.ocr_min_confidence))
+            if is_scanned_page
+            else 0.9
+        )
         if (
             not result.applied
             or not text
             or _PAGE_SPLIT_RE.search(text)
             or result.metadata.get("ocr_illegible_count")
-            or result.metadata.get("ocr_mean_confidence", 0) < 0.9
+            or result.metadata.get("ocr_mean_confidence", 0) < min_conf
         ):
             return None
 
         def quantities(value):
             return Counter(re.findall(r"[+−-]?\d+(?:,\d{3})*(?:\.\d+)?%?", value))
 
-        if quantities(text) != quantities(source_text):
+        if not is_scanned_page and quantities(text) != quantities(source_text):
             return None
         return text
 

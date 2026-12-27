@@ -213,6 +213,10 @@ class WorkflowRunner:
                     max_tables=self._config.image_table_max_tables,
                     ocr_lang=effective_table_ocr_lang,
                     recover=self._config.recover_tables,
+                    ocr_backend=self._config.image_table_ocr_backend,
+                    vlm_base_url=self._config.ocr_vlm_base_url,
+                    vlm_model=self._config.ocr_vlm_model,
+                    vlm_timeout=self._config.ocr_vlm_timeout_seconds,
                 )
             except Exception as exc:  # Preserve the primary parse.
                 result.report["image_tables"] = {
